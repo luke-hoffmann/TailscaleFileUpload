@@ -359,6 +359,23 @@ public class ServerTests : IClassFixture<ServerFixture>
         using (var gray = Cv2.ImDecode(Read(Path.Combine(_f.Inbox, renamed)), ImreadModes.Unchanged))
             Assert.Equal(1, gray.Channels());
 
+        // Several renamed at once that trade names: each scan keeps editing its own file.
+        var other = await NewScan();
+        var otherId = other.GetProperty("id").GetString()!;
+        var pair = new[] { renamed, other.GetProperty("name").GetString()! };
+        _f.Server.OnInboxFilesRenamed(BatchRename.RenameNumbered(_f.Inbox, pair, "Receipts"));
+        _f.Server.OnInboxFilesRenamed(BatchRename.RenameNumbered(_f.Inbox, new[] { "Receipts (2).jpg", "Receipts (1).jpg" }, "Receipts"));
+        var swapped = Parse(await (await _f.Http.SendAsync(Json(HttpMethod.Put, $"/api/scan/{otherId}", new { filter = "gray" }))).Content.ReadAsStringAsync());
+        Assert.Equal("Receipts (1).jpg", swapped.GetProperty("name").GetString());
+        using (var otherGray = Cv2.ImDecode(Read(Path.Combine(_f.Inbox, "Receipts (1).jpg")), ImreadModes.Unchanged))
+            Assert.Equal(1, otherGray.Channels());
+        var otherBytes = Read(Path.Combine(_f.Inbox, "Receipts (1).jpg"));
+        var firstAgain = Parse(await (await _f.Http.SendAsync(Json(HttpMethod.Put, $"/api/scan/{id}", new { filter = "bw" }))).Content.ReadAsStringAsync());
+        Assert.Equal("Receipts (2).jpg", firstAgain.GetProperty("name").GetString());
+        Assert.Equal(otherBytes, Read(Path.Combine(_f.Inbox, "Receipts (1).jpg"))); // the other scan's file is untouched
+        Assert.Equal(new[] { "Receipts (1).jpg", "Receipts (2).jpg" }, Directory.GetFiles(_f.Inbox, "Receipts*").Select(p => Path.GetFileName(p)).Order());
+        renamed = "Receipts (2).jpg";
+
         // File removed on the PC without telling the server (e.g. in Explorer): the next edit brings the scan back.
         File.Delete(Path.Combine(_f.Inbox, renamed));
         var again = await _f.Http.SendAsync(Json(HttpMethod.Put, $"/api/scan/{id}", new { filter = "auto" }));

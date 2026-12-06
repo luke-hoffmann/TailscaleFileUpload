@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using Taildrop.Core;
 
 namespace TaildropApp;
 
@@ -259,21 +260,81 @@ sealed partial class MainForm
         var item = e.Item >= 0 && e.Item < _fileList.Items.Count ? _fileList.Items[e.Item] : null;
         e.CancelEdit = true; // the row is rebuilt from disk once the file has actually moved
 
-        string? newName = null;
+        // The names to select afterwards, the edited file's first.
+        IReadOnlyList<string>? renamed = null;
         if (e.Label is not null && item?.Tag is string oldPath)
-            newName = RenameInboxFile(oldPath, e.Label);
+        {
+            var selected = SelectedItems().OrderBy(i => i.Index).ToList();
+            if (selected.Count > 1 && item.Selected)
+                renamed = RenameNumbered(selected, item, e.Label);
+            else if (RenameInboxFile(oldPath, e.Label) is { } newName)
+                renamed = new[] { newName };
+        }
 
         // Deferred so the list is not rebuilt inside its own edit notification.
         BeginInvoke(new Action(() =>
         {
             _editing = false;
-            if (newName is not null)
+            if (renamed is not null)
             {
-                _pendingSelect = newName;
+                _pendingSelect = renamed;
+                _pendingFocus = renamed[0];
                 RefreshTemporaryInbox();
                 _pendingSelect = null;
+                _pendingFocus = null;
             }
         }));
+    }
+
+    /// <summary>
+    /// Explorer's rename of several selected files: the one typed name for all of them, numbered "(1)", "(2)", ... in
+    /// list order, each keeping its own extension. Returns the final names (the edited file's first), or null if
+    /// nothing changed.
+    /// </summary>
+    IReadOnlyList<string>? RenameNumbered(List<ListViewItem> items, ListViewItem edited, string typed)
+    {
+        var cleaned = SanitizeFileName(typed);
+        if (string.Equals(cleaned, edited.Text, StringComparison.Ordinal)) return null; // Enter without typing anything
+        // The editor holds the edited file's whole name with only the part before the extension selected, so the
+        // extension usually comes back with the typed name. Every file keeps its own extension, so it is dropped here.
+        var extension = Path.GetExtension(edited.Text);
+        var baseName = extension.Length > 0 && cleaned.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
+            ? cleaned[..^extension.Length].TrimEnd('.', ' ')
+            : cleaned;
+        if (baseName.Length == 0)
+        {
+            ShowStatus("A file name cannot be empty.", Palette.Red);
+            return null;
+        }
+
+        var paths = items.Select(i => i.Tag as string).OfType<string>().ToList();
+        if (paths.Count != items.Count) return null;
+        if (paths.FirstOrDefault(path => !File.Exists(path)) is { } missing)
+        {
+            ShowStatus($"{Path.GetFileName(missing)} is no longer in the inbox.", Palette.Red);
+            return null;
+        }
+
+        IReadOnlyList<(string OldName, string NewName)> changes;
+        try
+        {
+            changes = BatchRename.RenameNumbered(Path.GetDirectoryName(paths[0])!, paths.Select(path => Path.GetFileName(path)).ToList(), baseName);
+        }
+        catch (Exception ex)
+        {
+            ShowStatus($"Could not rename the files, so none were renamed: {ex.Message}", Palette.Red);
+            return null;
+        }
+        if (changes.Count == 0) return null;
+
+        _server?.OnInboxFilesRenamed(changes);
+        foreach (var (oldName, _) in changes) _knownNames.Remove(oldName);
+        foreach (var (_, newName) in changes) _knownNames.Add(newName); // a rename is not a new arrival
+        ShowStatus($"Renamed {items.Count} files.", Palette.Muted);
+
+        var newNames = changes.ToDictionary(c => c.OldName, c => c.NewName, StringComparer.Ordinal);
+        string Final(ListViewItem item) => newNames.TryGetValue(item.Text, out var newName) ? newName : item.Text;
+        return items.Where(i => i != edited).Select(Final).Prepend(Final(edited)).ToList();
     }
 
     /// <summary>Renames a file inside the inbox. Returns the final name, or null if nothing changed.</summary>
@@ -373,9 +434,9 @@ sealed partial class MainForm
         if (_pendingSelect is not null)
         {
             selectedNames.Clear();
-            selectedNames.Add(_pendingSelect);
+            selectedNames.UnionWith(_pendingSelect);
         }
-        var focusedName = _fileList.FocusedItem?.Text ?? _pendingSelect;
+        var focusedName = _pendingFocus ?? _fileList.FocusedItem?.Text;
         var top = _fileList.TopItem;
         var topName = top is not null && top.Index > 0 ? top.Text : null; // stay at the top when already there, so new files are seen
 
@@ -420,6 +481,7 @@ sealed partial class MainForm
             _rebuilding = false;
         }
         _pendingSelect = null;
+        _pendingFocus = null;
         _pendingIndex = null;
         LayoutColumns();
 

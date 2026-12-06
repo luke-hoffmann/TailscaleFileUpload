@@ -76,12 +76,19 @@ public sealed partial class TaildropServer
     public static bool ScanAvailable => ScanEngineAvailable.Value;
 
     /// <summary>The desktop UI renamed an inbox file; keep the scan that produced it pointing at the new name.</summary>
-    public void OnInboxFileRenamed(string oldName, string newName)
+    public void OnInboxFileRenamed(string oldName, string newName) => OnInboxFilesRenamed(new[] { (oldName, newName) });
+
+    /// <summary>
+    /// The desktop UI renamed several inbox files at once. Applied as one change, so files that traded names
+    /// ("Trip (1)" and "Trip (2)") each keep their own scan.
+    /// </summary>
+    public void OnInboxFilesRenamed(IEnumerable<(string OldName, string NewName)> renames)
     {
+        var newNames = renames.ToDictionary(r => r.OldName, r => r.NewName, StringComparer.Ordinal);
         foreach (var session in _scans.Values)
-            if (string.Equals(session.FileName, oldName, StringComparison.Ordinal)) session.FileName = newName;
+            if (newNames.TryGetValue(session.FileName, out var newName)) session.FileName = newName;
         foreach (var pdf in _pdfs.Values)
-            if (string.Equals(pdf.FileName, oldName, StringComparison.Ordinal)) pdf.FileName = newName;
+            if (newNames.TryGetValue(pdf.FileName, out var newName)) pdf.FileName = newName;
     }
 
     /// <summary>The desktop UI deleted an inbox file; drop the scan session (and its stored photo) behind it.</summary>

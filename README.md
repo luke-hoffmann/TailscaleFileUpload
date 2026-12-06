@@ -14,7 +14,8 @@ saved on the phone.
    - **Scan to PDF**: photograph the pages one after another; they all go into a single PDF.
    - **Send Photos or Files**: pick anything from the photo library or Files, exactly as before.
 4. On the PC, select files in the inbox and drag them into any Explorer folder, or use **Save selected** / **Save all**.
-   Double-click opens a file, **F2** renames it, **Delete** removes it.
+   Double-click opens a file, **F2** renames it, **Delete** removes it. As in Explorer, select several files and press
+   **F2** to give them one name: they become `Trip (1).jpg`, `Trip (2).png`, ... in list order, each keeping its type.
 
 Tip: in Safari use *Share → Add to Home Screen* so Taildrop is one tap away. To send a PDF or photo you already
 have open, without saving it first, add Taildrop to the iPhone's Share menu: see [Share from other apps](#share-from-other-apps).

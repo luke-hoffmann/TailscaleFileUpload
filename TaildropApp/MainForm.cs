@@ -61,7 +61,8 @@ sealed partial class MainForm : Form
     string? _taildropUrl;
     string? _inboxPath;
     string? _revealPath;
-    string? _pendingSelect;
+    IReadOnlyCollection<string>? _pendingSelect; // after a rename: the names to select once the list is rebuilt
+    string? _pendingFocus;
     int? _pendingIndex;
     string _lastSignature = "";
     string _lastSaveFolder = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
@@ -337,8 +338,7 @@ sealed partial class MainForm : Form
         _menu.Items.AddRange(new ToolStripItem[] { _openItem, _saveItem, _renameItem, new ToolStripSeparator(), _removeItem });
         _menu.Opening += (_, e) =>
         {
-            if (_editing || _fileList.SelectedItems.Count == 0) { e.Cancel = true; return; }
-            _renameItem.Enabled = _fileList.SelectedItems.Count == 1;
+            if (_editing || _fileList.SelectedItems.Count == 0) e.Cancel = true; // Rename works on several files too, as in Explorer
         };
     }
 
