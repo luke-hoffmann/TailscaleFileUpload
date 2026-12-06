@@ -93,6 +93,11 @@ public sealed partial class TaildropServer : IAsyncDisposable
                 await UploadAsync(context);
                 return;
             }
+            if (req.Method == "POST" && req.Path == "/api/share")
+            {
+                await ShareAsync(context);
+                return;
+            }
             if (req.Path.StartsWithSegments("/api/scan", out var scanRest))
             {
                 await ScanAsync(context, scanRest.Value ?? "");
@@ -160,43 +165,48 @@ public sealed partial class TaildropServer : IAsyncDisposable
             return;
         }
 
-        var name = await ReserveAvailableNameAsync(SanitizeName(rawName));
-        string finalPath;
-        try
-        {
-            finalPath = SafeInboxPath(name);
-        }
-        catch
-        {
-            await ReleaseNameAsync(name);
-            await JsonAsync(res, 400, new { error = "Invalid file name" });
-            return;
-        }
+        var (name, size) = await SaveToInboxAsync(rawName, req.Body, context.RequestAborted);
+        await JsonAsync(res, 201, new { name, size });
+    }
 
-        var tempPath = Path.Combine(_inboxDir, $".taildrop-{Guid.NewGuid():N}.part");
-        long received = 0;
+    /// <summary>
+    /// Streams one file into the inbox under a safe name that never overwrites anything (same-named files get
+    /// "(1)", "(2)", ...). It only appears under that name once complete; until then it is a hidden .part file.
+    /// </summary>
+    async Task<(string Name, long Size)> SaveToInboxAsync(string rawName, Stream body, CancellationToken ct)
+    {
+        var name = await ReserveAvailableNameAsync(SanitizeName(rawName));
         try
         {
-            await using (var fileStream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, useAsync: true))
+            string finalPath;
+            try { finalPath = SafeInboxPath(name); }
+            catch { throw new UploadException(400, "Invalid file name"); }
+
+            var tempPath = Path.Combine(_inboxDir, $".taildrop-{Guid.NewGuid():N}.part");
+            long received = 0;
+            try
             {
-                var buffer = new byte[1024 * 1024];
-                int read;
-                while ((read = await req.Body.ReadAsync(buffer, 0, buffer.Length, context.RequestAborted)) > 0)
+                await using (var fileStream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, useAsync: true))
                 {
-                    received += read;
-                    if (received > MaxFileSize)
-                        throw new UploadException(413, $"File exceeds {FormatBytes(MaxFileSize)} limit");
-                    await fileStream.WriteAsync(buffer, 0, read, context.RequestAborted);
+                    var buffer = new byte[1024 * 1024];
+                    int read;
+                    while ((read = await body.ReadAsync(buffer, 0, buffer.Length, ct)) > 0)
+                    {
+                        received += read;
+                        if (received > MaxFileSize)
+                            throw new UploadException(413, $"File exceeds {FormatBytes(MaxFileSize)} limit");
+                        await fileStream.WriteAsync(buffer, 0, read, ct);
+                    }
+                    await fileStream.FlushAsync(ct);
                 }
-                await fileStream.FlushAsync(context.RequestAborted);
+                File.Move(tempPath, finalPath);
+                return (name, received);
             }
-            File.Move(tempPath, finalPath);
-            await JsonAsync(res, 201, new { name, size = received });
-        }
-        catch
-        {
-            try { File.Delete(tempPath); } catch { /* best effort */ }
-            throw;
+            catch
+            {
+                try { File.Delete(tempPath); } catch { /* best effort */ }
+                throw;
+            }
         }
         finally
         {

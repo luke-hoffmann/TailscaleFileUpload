@@ -285,6 +285,62 @@ public class ServerTests : IClassFixture<ServerFixture>
     }
 
     [Fact]
+    public async Task ShareFromOtherApps_SavesEveryFileOfTheForm()
+    {
+        // What an iOS Shortcut sends: a form with file fields (plus, here, a text field that is ignored).
+        HttpRequestMessage Share(MultipartFormDataContent form, bool withHeader = true)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, "/api/share") { Content = form };
+            if (withHeader) request.Headers.Add("X-Taildrop", "1");
+            return request;
+        }
+        static ByteArrayContent Part(byte[] bytes, string type)
+        {
+            var part = new ByteArrayContent(bytes);
+            part.Headers.ContentType = MediaTypeHeaderValue.Parse(type);
+            return part;
+        }
+
+        var pdf = Encoding.ASCII.GetBytes("%PDF-1.4 lease agreement");
+        var form = new MultipartFormDataContent
+        {
+            { Part(pdf, "application/pdf"), "file", "Lease – signed.pdf" },
+            { Part(_f.PagePhoto, "image/jpeg"), "file", "IMG_0042.JPG" },
+            { Part(_f.PagePhoto, "image/jpeg"), "file", "IMG_0042.JPG" },
+            { Part(new byte[] { 1, 2, 3 }, "application/octet-stream"), "file", "../../evil.txt" },
+            { new StringContent("ignored"), "note" }
+        };
+        var response = await _f.Http.SendAsync(Share(form));
+        var body = Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var names = body.GetProperty("files").EnumerateArray().Select(f => f.GetProperty("name").GetString()!).ToList();
+        Assert.Equal(new[] { "Lease – signed.pdf", "IMG_0042.JPG", "IMG_0042 (1).JPG", "____evil.txt" }, names);
+        Assert.Equal(pdf, Read(Path.Combine(_f.Inbox, "Lease – signed.pdf")));
+        Assert.Equal(_f.PagePhoto, Read(Path.Combine(_f.Inbox, "IMG_0042 (1).JPG")));
+        Assert.Equal(_f.PagePhoto.Length, body.GetProperty("files")[1].GetProperty("size").GetInt64());
+        Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(_f.Inbox)!, "evil.txt")));
+        Assert.DoesNotContain(Directory.GetFiles(_f.Inbox), f => f.EndsWith(".part"));
+
+        // A file part without a name gets one, from its type.
+        var unnamed = new MultipartFormDataContent();
+        var photo = Part(_f.PagePhoto, "image/jpeg");
+        photo.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data") { Name = "\"file\"" };
+        unnamed.Add(photo);
+        var named = Parse(await (await _f.Http.SendAsync(Share(unnamed))).Content.ReadAsStringAsync());
+        Assert.Matches(@"^Shared \d{4}-\d{2}-\d{2} at \d{2}\.\d{2}\.\d{2}( \(\d+\))?\.jpg$", named.GetProperty("files")[0].GetProperty("name").GetString());
+
+        // Refused: no X-Taildrop header (a cross-site form can't send one), not a form, a form without files.
+        var crossSite = await _f.Http.SendAsync(Share(new MultipartFormDataContent { { Part(pdf, "application/pdf"), "file", "x.pdf" } }, withHeader: false));
+        Assert.Equal(HttpStatusCode.BadRequest, crossSite.StatusCode);
+        Assert.False(File.Exists(Path.Combine(_f.Inbox, "x.pdf")));
+        var raw = Scan(HttpMethod.Post, "/api/share", pdf, "application/pdf");
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, (await _f.Http.SendAsync(raw)).StatusCode);
+        var empty = await _f.Http.SendAsync(Share(new MultipartFormDataContent { { new StringContent("hi"), "note" } }));
+        Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
+        Assert.Contains("no files", await empty.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
     public async Task ScanFollowsRenamesAndRecoversFromRemovals()
     {
         var scan = await NewScan();

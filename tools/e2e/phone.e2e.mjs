@@ -3,7 +3,8 @@
 //   dotnet build tools/DevHost
 //   TAILDROP_SAMPLES_DIR=/tmp/samples dotnet test Taildrop.Core.Tests --filter SamplePhotos
 //   npm install --prefix tools/e2e && node tools/e2e/phone.e2e.mjs
-// Environment: SAMPLES (default /tmp/samples), SHOTS (screenshot folder, default /tmp/shots), PORT (default: random).
+// Environment: SAMPLES (default /tmp/samples), SHOTS (screenshot folder, default /tmp/shots), PORT (default: random),
+// CHROMIUM_PATH (a Chromium to use instead of the one Playwright downloads).
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -66,14 +67,18 @@ async function step(name, fn) {
 
 const phone = { ...devices['iPhone 14'] };
 delete phone.defaultBrowserType;
-const browser = await chromium.launch({ args: ['--no-sandbox'] });
+const browser = await chromium.launch({ args: ['--no-sandbox'], executablePath: process.env.CHROMIUM_PATH || undefined });
 let currentPage;
 
 async function newPage(colorScheme = 'light') {
   const context = await browser.newContext({ ...phone, colorScheme, baseURL: BASE });
   const page = await context.newPage();
   page.problems = [];
-  page.on('console', message => { if (['error', 'warning'].includes(message.type())) page.problems.push(`${message.type()}: ${message.text()}`); });
+  page.on('console', message => {
+    if (!['error', 'warning'].includes(message.type())) return;
+    if (/File chooser dialog was suppressed/.test(message.text())) return; // headless Chromium's own notice, not the page's
+    page.problems.push(`${message.type()}: ${message.text()}`);
+  });
   page.on('pageerror', error => page.problems.push(`pageerror: ${error.message}`));
   await page.goto('/');
   await page.waitForSelector('#connection[data-state="online"]');
@@ -389,6 +394,40 @@ await step('Scan Document afterwards is back to one JPEG per page', async () => 
   await page.click('#done');
 });
 
+console.log('\nShare to Taildrop from other apps');
+await step('setup guide shows this PC\'s share address, and that address takes files the way the Shortcut sends them', async () => {
+  await page.click('#shareSetup');
+  await page.waitForSelector('#shareSheet:not([hidden])');
+  assert.notEqual(await page.locator('#app').getAttribute('inert'), null);
+  const url = await page.locator('#shareUrl').inputValue();
+  assert.equal(url, `${BASE}/api/share`);
+  assert.equal(await page.locator('#shareSheet .steps > li').count(), 5);
+  assert.equal(await page.locator('#shareSheet .step-action').getAttribute('href'), 'shortcuts://create-shortcut');
+  assert.deepEqual(await overflowing(page), []);
+  const small = await page.$$eval('#shareSheet button, #shareSheet a', controls => controls
+    .map(control => ({ text: control.textContent.trim(), h: control.getBoundingClientRect().height, w: control.getBoundingClientRect().width }))
+    .filter(control => control.h < 44 || control.w < 44));
+  assert.deepEqual(small, []);
+  await page.click('#copyShareUrl');
+  await page.waitForFunction(() => /^(Copied|Selected)$/.test(document.querySelector('#copyShareUrl').textContent));
+  await shot(page, '22-share-setup');
+
+  // What the Shortcut does with a shared file: a form post with the X-Taildrop header.
+  const response = await page.request.post(url, {
+    headers: { 'X-Taildrop': '1' },
+    multipart: { file: { name: 'Shared from Files.txt', mimeType: 'text/plain', buffer: Buffer.from('from the share sheet') } }
+  });
+  assert.equal(response.status(), 201);
+  assert.ok(inbox().includes('Shared from Files.txt'));
+  const refused = await page.request.post(url, { multipart: { file: { name: 'sneaky.txt', mimeType: 'text/plain', buffer: Buffer.from('x') } } });
+  assert.equal(refused.status(), 400, 'no X-Taildrop header, no file');
+  assert.ok(!inbox().includes('sneaky.txt'));
+
+  await page.click('#shareDone');
+  await page.waitForSelector('#shareSheet', { state: 'hidden' });
+  assert.equal(await page.locator('#app').getAttribute('inert'), null);
+});
+
 console.log('\nWhen detection is unsure');
 await step('opens the edge editor straight away, with a clear instruction', async () => {
   await page.setInputFiles('#camera', sample('no-page.jpg'));
@@ -449,6 +488,14 @@ await step('dark mode and very large text still fit', async () => {
   await dark.evaluate(() => document.documentElement.style.setProperty('font-size', '27px', 'important'));
   await shot(dark, '15-home-large-text');
   assert.deepEqual(await overflowing(dark), [], 'nothing runs off the screen at large text');
+  await dark.click('#shareSetup');
+  await dark.waitForSelector('#shareSheet:not([hidden])');
+  await shot(dark, '23-share-setup-dark-large-text');
+  assert.deepEqual(await overflowing(dark), [], 'the share setup fits at large text');
+  const [title, done] = await Promise.all(['#shareTitle', '#shareDone'].map(selector => dark.locator(selector).boundingBox()));
+  assert.ok(title.x + title.width <= done.x + 1, `the title stays clear of Done at large text (title ends at ${title.x + title.width}, Done starts at ${done.x})`);
+  await dark.keyboard.press('Escape');
+  await dark.waitForSelector('#shareSheet', { state: 'hidden' });
   await dark.click('#library'); // just to exercise the button; the file picker is not shown in headless mode
   assert.deepEqual(dark.problems.filter(problem => !/Failed to load resource/.test(problem)), []);
 });

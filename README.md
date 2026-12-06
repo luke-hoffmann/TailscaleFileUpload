@@ -16,7 +16,8 @@ saved on the phone.
 4. On the PC, select files in the inbox and drag them into any Explorer folder, or use **Save selected** / **Save all**.
    Double-click opens a file, **F2** renames it, **Delete** removes it.
 
-Tip: in Safari use *Share → Add to Home Screen* so Taildrop is one tap away.
+Tip: in Safari use *Share → Add to Home Screen* so Taildrop is one tap away. To send a PDF or photo you already
+have open, without saving it first, add Taildrop to the iPhone's Share menu: see [Share from other apps](#share-from-other-apps).
 
 Everything lives in a temporary inbox until you drag or save copies somewhere permanent. Closing the desktop
 window stops the receiver and permanently deletes the inbox.
@@ -70,6 +71,22 @@ better).
 Still hard: a sheet on a cluttered desk under pens and cables with other papers beneath it (SmartDoc
 background 5), where the edge editor opens instead.
 
+## Share from other apps
+
+The iPhone only lists apps in its Share menu, not web pages, so Taildrop gets there with a one-time iOS Shortcut.
+After that, tap **Share** in Photos, Files, Safari, Mail or any app showing a PDF or photo, pick **Taildrop**, and the
+file lands in the inbox with its own name. The phone page walks you through it (**Share to Taildrop from other apps**,
+with this PC's address and a Copy button); in short, a new shortcut named Taildrop with *Show in Share Sheet* on, and:
+
+1. **Repeat with Each** item in **Shortcut Input**
+2. inside it, **Get Contents of URL** `http://<this PC's Tailscale IP>:8787/api/share`: Method **POST**, header
+   **X-Taildrop** = `1`, Request Body **Form** with a **File** field `file` = **Repeat Item**
+3. after the repeat, **Show Notification** "Sent to your PC"
+
+The address stays the same as long as the PC keeps its Tailscale IP. Like the phone page, it works while Taildrop is
+open on the PC. `/api/share` accepts any number of files per form and skips plain text fields; the `X-Taildrop`
+header keeps other web pages open on the phone from dropping files into the inbox.
+
 ## Get the exe
 
 Taildrop.exe is a self-contained build artifact and isn't committed to this repo. Build it yourself on Windows:
@@ -120,7 +137,7 @@ used nor needed.
 dotnet test Taildrop.Core.Tests                                      # engine + server tests (Linux/macOS/Windows)
 dotnet run --project tools/DevHost                                     # phone page at http://127.0.0.1:8787
 
-# browser tests: needs Chromium (set PLAYWRIGHT_BROWSERS_PATH or let Playwright download one)
+# browser tests: needs Chromium (set PLAYWRIGHT_BROWSERS_PATH, or CHROMIUM_PATH to a Chromium binary, or let Playwright download one)
 TAILDROP_SAMPLES_DIR=/tmp/samples dotnet test Taildrop.Core.Tests --filter SamplePhotos
 dotnet build tools/DevHost && (cd tools/e2e && npm install) && SAMPLES=/tmp/samples node tools/e2e/phone.e2e.mjs
 ```

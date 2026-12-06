@@ -56,7 +56,45 @@
 
       <p id="empty" class="empty">Nothing sent yet. Scans and files you send show up here, and on your computer right away.</p>
       <p id="keepOpen" class="footnote" hidden>Keep this page open until everything says Sent.</p>
+      <p class="share-entry"><button id="shareSetup" class="text-button" type="button">Share to Taildrop from other apps</button></p>
     </main>
+  </div>
+
+  <!-- One-time setup: an iOS Shortcut puts Taildrop in the Share menu of Photos, Files, Safari, Mail... -->
+  <div id="shareSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="shareTitle" hidden>
+    <section class="view">
+      <header class="navbar">
+        <span class="nav-spacer"></span>
+        <h2 id="shareTitle" class="nav-title" tabindex="-1">Share to Taildrop</h2>
+        <button id="shareDone" class="nav-btn strong" type="button">Done</button>
+      </header>
+      <div class="guide">
+        <p class="lead">The iPhone only lists apps in the Share menu, so Taildrop gets there with a shortcut. Set it up once. Then tap <strong>Share</strong> in Photos, Files, Safari or Mail, pick <strong>Taildrop</strong>, and it lands on your PC.</p>
+        <ol class="steps">
+          <li>
+            Open <strong>Shortcuts</strong>, tap <strong>+</strong>, and name the new shortcut <strong>Taildrop</strong>.
+            <a class="tool step-action" href="shortcuts://create-shortcut">Open Shortcuts</a>
+          </li>
+          <li>Tap the shortcut’s name at the top (on older iOS, the <strong>ⓘ</strong> button), choose <strong>Details</strong>, and turn on <strong>Show in Share Sheet</strong>.</li>
+          <li>Add the action <strong>Repeat with Each</strong>, repeating with each item in <strong>Shortcut Input</strong>.</li>
+          <li>
+            Inside the repeat, add <strong>Get Contents of URL</strong> with this address:
+            <span class="copy-row">
+              <input id="shareUrl" type="text" readonly aria-label="Taildrop share address" autocomplete="off" spellcheck="false">
+              <button id="copyShareUrl" class="tool" type="button">Copy</button>
+            </span>
+            Tap <strong>Show More</strong> and set:
+            <ul class="settings">
+              <li>Method: <strong>POST</strong></li>
+              <li>Headers: add <strong>X-Taildrop</strong> with the value <strong>1</strong></li>
+              <li>Request Body: <strong>Form</strong>. Add a <strong>File</strong> field with the key <strong>file</strong> and the value <strong>Repeat Item</strong></li>
+            </ul>
+          </li>
+          <li>After <strong>End Repeat</strong>, add <strong>Show Notification</strong> with the text “Sent to your PC”.</li>
+        </ol>
+        <p class="guide-note">Like this page, it works while Taildrop is open on the PC and Tailscale is on. Shared files keep their names and land in the same inbox.</p>
+      </div>
+    </section>
   </div>
 
   <!-- Full-screen scanner -->

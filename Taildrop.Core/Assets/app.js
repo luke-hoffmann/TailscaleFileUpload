@@ -1,5 +1,5 @@
-// Home screen: the ways to send things to the PC. Everything else lives in transfers.js (queue, list,
-// connection) and scan.js (the scanner).
+// Home screen: the ways to send things to the PC, and the one-time "Share to Taildrop" setup. Everything else
+// lives in transfers.js (queue, list, connection) and scan.js (the scanner).
 
 import { connection, onConnectionChange, sendFiles } from './transfers.js';
 import { scanDocument, scanFromLibrary, scanToPdf } from './scan.js';
@@ -33,4 +33,42 @@ onConnectionChange(() => {
   library.hidden = unavailable;
   scanHint.textContent = unavailable ? 'Not available on this computer. You can still send files.' : scanHintDefault;
   scanPdfHint.textContent = unavailable ? 'Not available on this computer' : scanPdfHintDefault;
+});
+
+// ---------- Share to Taildrop: setting up the iOS Shortcut ----------
+
+const shareSheet = $('#shareSheet');
+const shareUrl = $('#shareUrl');
+const copyShareUrl = $('#copyShareUrl');
+shareUrl.value = `${location.origin}/api/share`;
+
+function openShareSetup() {
+  shareSheet.hidden = false;
+  $('#app').setAttribute('inert', '');
+  document.body.style.overflow = 'hidden';
+  $('#shareTitle').focus({ preventScroll: true });
+}
+
+function closeShareSetup() {
+  shareSheet.hidden = true;
+  $('#app').removeAttribute('inert');
+  document.body.style.overflow = '';
+  $('#shareSetup').focus({ preventScroll: true });
+}
+
+$('#shareSetup').addEventListener('click', openShareSetup);
+$('#shareDone').addEventListener('click', closeShareSetup);
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && !shareSheet.hidden) closeShareSetup(); });
+
+copyShareUrl.addEventListener('click', async () => {
+  // Select-and-copy works over plain http (this page); the Clipboard API only exists on HTTPS pages.
+  shareUrl.focus();
+  shareUrl.setSelectionRange(0, shareUrl.value.length);
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch { copied = false; }
+  if (!copied && navigator.clipboard) {
+    try { await navigator.clipboard.writeText(shareUrl.value); copied = true; } catch { /* left selected to copy by hand */ }
+  }
+  copyShareUrl.textContent = copied ? 'Copied' : 'Selected';
+  setTimeout(() => { copyShareUrl.textContent = 'Copy'; }, 2000);
 });
