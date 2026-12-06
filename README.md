@@ -76,10 +76,12 @@ background 5), where the edge editor opens instead.
 The iPhone only lists apps in its Share menu, not web pages, so Taildrop gets there with a one-time iOS Shortcut.
 After that, tap **Share** in Photos, Files, Safari, Mail or any app showing a PDF or photo, pick **Taildrop**, and the
 file lands in the inbox with its own name. The phone page walks you through it (**Share to Taildrop from other apps**,
-with this PC's address and a Copy button); in short, a new shortcut named Taildrop with *Show in Share Sheet* on, and:
+with this PC's address and a Copy button); in short, a new shortcut named Taildrop with *Show in Share Sheet* on,
+receiving only Files, Images, Media and PDFs, and:
 
 1. **Repeat with Each** item in **Shortcut Input**
-2. inside it, **Get Contents of URL** `http://<this PC's Tailscale IP>:8787/api/share`: Method **POST**, header
+2. inside it, **Get Contents of URL** `http://<this PC's Tailscale IP>:8787/api/share` (only the typed address: Shortcuts
+   fills in **Repeat Item** there by itself, which fails with *couldn't convert from Rich Text to URL*; clear it): Method **POST**, header
    **X-Taildrop** = `1`, Request Body **Form** with a **File** field `file` = **Repeat Item**
 3. after the repeat, **Show Notification** "Sent to your PC"
 

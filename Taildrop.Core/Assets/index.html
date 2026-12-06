@@ -75,10 +75,10 @@
             Open <strong>Shortcuts</strong>, tap <strong>+</strong>, and name the new shortcut <strong>Taildrop</strong>.
             <a class="tool step-action" href="shortcuts://create-shortcut">Open Shortcuts</a>
           </li>
-          <li>Tap the shortcut’s name at the top (on older iOS, the <strong>ⓘ</strong> button), choose <strong>Details</strong>, and turn on <strong>Show in Share Sheet</strong>.</li>
+          <li>Tap the shortcut’s name at the top (on older iOS, the <strong>ⓘ</strong> button), choose <strong>Details</strong>, and turn on <strong>Show in Share Sheet</strong>. Back in the editor, the first line reads <em>Receive … input from Share Sheet</em>: tap the input types and leave only <strong>Files</strong>, <strong>Images</strong>, <strong>Media</strong> and <strong>PDFs</strong>.</li>
           <li>Add the action <strong>Repeat with Each</strong>, repeating with each item in <strong>Shortcut Input</strong>.</li>
           <li>
-            Inside the repeat, add <strong>Get Contents of URL</strong> with this address:
+            Inside the repeat, add <strong>Get Contents of URL</strong>. Shortcuts puts a blue <strong>Repeat Item</strong> where the address goes: tap it, choose <strong>Clear</strong>, and paste this address so it is the only thing there:
             <span class="copy-row">
               <input id="shareUrl" type="text" readonly aria-label="Taildrop share address" autocomplete="off" spellcheck="false">
               <button id="copyShareUrl" class="tool" type="button">Copy</button>
