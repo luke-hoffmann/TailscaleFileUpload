@@ -57,9 +57,9 @@ public sealed class OutboxTests : IAsyncLifetime
         Assert.True(condition());
     }
 
-    HttpRequestMessage Delete(string id, bool withHeader = true)
+    HttpRequestMessage Delete(string id, bool withHeader = true, string? how = null)
     {
-        var request = new HttpRequestMessage(HttpMethod.Delete, $"/api/outbox/{id}");
+        var request = new HttpRequestMessage(HttpMethod.Delete, $"/api/outbox/{id}{(how is null ? "" : $"?how={how}")}");
         if (withHeader) request.Headers.Add("X-Taildrop", "1");
         return request;
     }
@@ -157,6 +157,19 @@ public sealed class OutboxTests : IAsyncLifetime
         var done = Assert.Single(_server.RecentlyDoneClips);
         Assert.Equal(("dismissed", "phone"), (done.How, done.By));
         Assert.Equal(HttpStatusCode.NotFound, (await _http.SendAsync(Delete(file.Id))).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("done", "done")]           // copied the photo on the phone, then tapped Done
+    [InlineData("dismissed", "dismissed")]
+    [InlineData("downloaded", "dismissed")] // only the server decides a download finished
+    [InlineData("missing", "dismissed")]
+    public async Task PhoneFinishes_SaysHow(string asked, string recorded)
+    {
+        var file = _server.SendFileToPhone(DesktopFile("photo.jpg", "x"));
+        Assert.Equal(HttpStatusCode.OK, (await _http.SendAsync(Delete(file.Id, how: asked))).StatusCode);
+        var done = Assert.Single(_server.RecentlyDoneClips);
+        Assert.Equal((recorded, "phone"), (done.How, done.By));
     }
 
     [Fact]

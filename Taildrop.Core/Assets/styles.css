@@ -293,15 +293,24 @@ button:focus:not(:focus-visible) { outline: none; }
 .clip-note:empty { display: none; }
 
 .clip-actions { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0.6rem; margin: 0.9rem 0.25rem 0 0; }
-.clip-copy.done, .file-save.done { background: var(--success); }
+.clip-copy.done, .file-save.done { background: var(--success); color: var(--tint-contrast); }
 .clip-card.used .clip-actions, .clip-card.used .clip-dismiss { pointer-events: none; }
 
-/* A file from the PC: a picture preview (photos only), then its name and size, then Download. */
+/* A file from the PC: its name and size, then Download. A photo leads with the picture and how to copy it (the
+   phone's own touch-and-hold menu), then Download and Done; it has no dismiss button, Done covers that. */
 .file-preview {
-  display: block; width: 100%; min-height: 6rem; max-height: 18rem; margin: 0.35rem 0 0.65rem;
+  display: block; width: 100%; min-height: 6rem; max-height: min(20rem, 42vh); margin: 0.35rem 0 0.6rem;
   border-radius: var(--radius-md); background: var(--surface-2);
-  object-fit: contain;
+  object-fit: contain; -webkit-touch-callout: default;
 }
+.photo-how {
+  display: flex; align-items: flex-start; gap: 0.55rem; margin: 0 0.25rem 0.7rem 0; padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-md); background: var(--tint-soft); color: var(--label);
+  font-size: var(--text-subhead); line-height: 1.35;
+}
+.photo-how svg { flex: none; width: 1.15rem; height: 1.15rem; margin-top: 0.08rem; color: var(--tint); }
+.photo-how strong { font-weight: 650; }
+.has-preview .clip-dismiss { visibility: hidden; }
 .file-line { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr); align-items: center; gap: 0.75rem; padding-right: 0.25rem; }
 .has-preview .file-line { grid-template-columns: minmax(0, 1fr); }
 .has-preview .file-tile { display: none; }
@@ -313,7 +322,6 @@ button:focus:not(:focus-visible) { outline: none; }
 .file-meta { min-width: 0; }
 .file-name { display: block; font-size: var(--text-callout); font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; }
 .file-size { display: block; margin-top: 0.1rem; color: var(--label-2); font-size: var(--text-footnote); }
-.file-tip { margin: 0.6rem 0.25rem 0 0; color: var(--label-2); font-size: var(--text-footnote); }
 
 .clipboard { margin-top: 1.75rem; }
 .composer {

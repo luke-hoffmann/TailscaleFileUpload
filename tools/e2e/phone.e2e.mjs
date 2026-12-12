@@ -286,7 +286,7 @@ await step('long text shows its first lines with Show all; everything is still a
 });
 
 console.log('\nFiles from the PC');
-await step('nothing from the PC means nothing extra on the phone; a photo shows a preview and Download takes it, once', async () => {
+await step('nothing from the PC means nothing extra on the phone; a photo is for copying: touch and hold, then Done', async () => {
   assert.ok(await page.locator('#incoming').isHidden(), 'no From Your PC section until the PC sends something');
   const photo = sample('white-desk.jpg');
   await pc(`file ${photo}`);
@@ -295,15 +295,40 @@ await step('nothing from the PC means nothing extra on the phone; a photo shows 
   assert.equal(await card.locator('.clip-kind').innerText(), 'PHOTO');
   assert.equal(await card.locator('.file-name').innerText(), 'white-desk.jpg');
   await page.waitForFunction(() => document.querySelector('.file-preview')?.naturalWidth > 0);
-  assert.ok(await card.locator('.file-tip').isVisible());
+  assert.match(await card.locator('.photo-how').innerText(), /Touch and hold the photo, then tap Copy/);
+  assert.ok(await card.locator('.clip-dismiss').isHidden(), 'Done replaces the dismiss button on a photo');
   await page.waitForFunction(() => document.querySelector('#clipAnnounce').textContent === 'New photo from your PC');
   assert.deepEqual(await overflowing(page), []);
   await shot(page, '02f-photo-from-pc');
 
+  // The phone's own touch-and-hold menu does the copying, so nothing may get in its way.
+  const menu = await page.evaluate(async () => {
+    const image = document.querySelector('.file-preview');
+    const css = (await (await fetch('/styles.css')).text()).replace(/\/\*[\s\S]*?\*\//g, '');
+    const blockers = [...css.matchAll(/([^{}]+)\{[^}]*touch-callout:\s*none/g)].map(match => match[1].trim())
+      .filter(selector => { for (let el = image; el; el = el.parentElement) if (el.matches(selector)) return true; return false; });
+    return { blockers, inLink: !!image.closest('a'), pointer: getComputedStyle(image).pointerEvents };
+  });
+  assert.deepEqual(menu, { blockers: [], inLink: false, pointer: 'auto' });
+
+  await card.locator('.file-done').click();
+  await page.waitForSelector('#incoming', { state: 'hidden' });
+  const state = await clipsOnPc();
+  assert.deepEqual(state.files, []);
+  assert.equal(state.done.at(-1).how, 'done');
+  assert.equal(state.done.at(-1).by, 'phone');
+});
+
+await step('Download still saves a photo, once', async () => {
+  const photo = sample('white-desk.jpg');
+  await pc(`file ${photo}`);
+  const card = page.locator('.file-card');
+  await card.waitFor();
   const [download] = await Promise.all([page.waitForEvent('download'), card.locator('.file-save').click()]);
   assert.equal(download.suggestedFilename(), 'white-desk.jpg');
   assert.equal(fs.statSync(await download.path()).size, fs.statSync(photo).size);
   await page.waitForSelector('.file-save.done');
+  assert.equal(await card.locator('.file-done').count(), 0, 'Done goes once it is downloaded');
   await page.waitForSelector('#incoming', { state: 'hidden', timeout: 6000 });
   const state = await clipsOnPc();
   assert.deepEqual(state.files, []);

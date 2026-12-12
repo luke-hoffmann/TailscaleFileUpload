@@ -19,7 +19,7 @@ public sealed record PhoneFile(string Id, string Name, long Size, DateTimeOffset
 ///   (the clip long poll, GET /api/clips, also lists these files under "files")
 ///   GET    /api/outbox/{id}           the file, as a download; finishing it uses the file up -> 200 bytes
 ///   GET    /api/outbox/{id}/preview   a picture to show on the page (pictures only)        -> 200 image
-///   DELETE /api/outbox/{id}           phone dismissed it                                    -> 200
+///   DELETE /api/outbox/{id}?how=done  phone is done with it (done|dismissed)               -> 200
 ///
 /// Same safety rules as clips: the Host check on every call, X-Taildrop on DELETE, and ids nobody can guess.
 /// </summary>
@@ -105,7 +105,8 @@ public sealed partial class TaildropServer
         return file;
     }
 
-    /// <param name="how">"downloaded", "dismissed" or "missing" (the file left this PC before the phone got it).</param>
+    /// <param name="how">"downloaded", "done" (the phone used it in place, e.g. copied a photo), "dismissed" or
+    /// "missing" (the file left this PC before the phone got it).</param>
     bool RemoveOffer(string id, string how, string by)
     {
         Offer offer;
@@ -173,7 +174,8 @@ public sealed partial class TaildropServer
                 await JsonAsync(res, 403, new { error = "Missing X-Taildrop header" });
                 return;
             }
-            var found = RemoveOffer(id, "dismissed", "phone");
+            var how = req.Query["how"].ToString() == "done" ? "done" : "dismissed";
+            var found = RemoveOffer(id, how, "phone");
             await JsonAsync(res, found ? 200 : 404, found ? new { ok = true } : new { error = "Already gone" });
             return;
         }

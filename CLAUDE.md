@@ -21,7 +21,7 @@ dotnet build tools/DevHost && (cd tools/e2e && npm install) && node tools/e2e/ph
 
 - Rebuild DevHost before the e2e run, or it serves stale phone assets.
 - If Playwright can't find its browser, add `CHROMIUM=/opt/pw-browsers/chromium` (the cloud container's Chromium).
-- Expect 25/25 passed.
+- Expect every step to pass.
 - The desktop app can't run here, so say what wasn't tried on a real PC.
 
 ## Style

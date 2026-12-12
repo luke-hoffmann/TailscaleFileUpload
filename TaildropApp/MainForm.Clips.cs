@@ -401,9 +401,10 @@ sealed partial class MainForm
             ShowClipNote(ended.How switch
             {
                 "downloaded" => $"Your phone downloaded {name}.",
+                "done" => $"Your phone is done with {name}.",
                 "missing" => $"{name} was moved or deleted on this PC, so it was taken off your phone.",
                 _ => $"{name} was dismissed on your phone."
-            }, ended.How switch { "downloaded" => Tone.Accent, "missing" => Tone.Danger, _ => Tone.Secondary });
+            }, ended.How switch { "downloaded" or "done" => Tone.Accent, "missing" => Tone.Danger, _ => Tone.Secondary });
         }
         _knownFiles = waitingFiles;
         foreach (var gone in _offeredPaths.Keys.Where(id => !waitingFiles.ContainsKey(id)).ToList()) _offeredPaths.Remove(gone);
@@ -481,7 +482,7 @@ sealed partial class MainForm
             Tag = file
         };
         row.Preview.Text = file.Name;
-        row.Meta.Text = $"{FormatFileSize(file.Size)} · waiting for your phone to download it";
+        row.Meta.Text = $"{FormatFileSize(file.Size)} · waiting on your phone";
         row.AddButton("Cancel", ButtonKind.Plain, 88, () => CancelFile(file));
         return row;
     }

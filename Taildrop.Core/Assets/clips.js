@@ -29,9 +29,11 @@ const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const LINK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4L11.8 5.8"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1.4-1.4"/></svg>';
 const TEXT_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h14M5 10.5h14M5 15h9"/></svg>';
 const CLOSE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>';
+const COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>';
 const CHECK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
 
 const VIDEO_TYPES = /\.(mp4|mov|m4v|webm|mkv|avi)$/i;
+const HOVER_POINTER = matchMedia('(hover: hover) and (pointer: fine)'); // a mouse: right-click instead of touch and hold
 
 /** id -> { clip, el, mine, file } for everything on screen (file: true for a file from the PC). */
 const shown = new Map();
@@ -95,7 +97,7 @@ async function call(method, url, body) {
 /** Tells the PC a clip (or file) is used up. If that fails, it comes back on the next update rather than lingering on the PC. */
 function finish(id, how) {
   gone.add(id);
-  const url = shown.get(id)?.file ? `/api/outbox/${id}` : `/api/clips/${id}?how=${how}`;
+  const url = `/api/${shown.get(id)?.file ? 'outbox' : 'clips'}/${id}?how=${how}`;
   call('DELETE', url).catch(error => {
     if (error.status !== 404) gone.delete(id);
   });
@@ -243,35 +245,50 @@ function fileCard(file) {
       <span class="clip-time"></span>
       <button class="btn btn-icon clip-dismiss" type="button" aria-label="Dismiss">${CLOSE_ICON}</button>
     </div>
-    ${preview ? '<img class="file-preview" decoding="async">' : ''}
+    ${preview ? `<img class="file-preview" decoding="async">
+    <p class="photo-how">${COPY_ICON}<span></span></p>` : ''}
     <div class="file-line">
       <span class="file-tile" aria-hidden="true"></span>
       <span class="file-meta"><span class="file-name"></span><span class="file-size"></span></span>
     </div>
     <div class="clip-actions">
-      <a class="btn btn-filled btn-lg file-save" download><span>Download</span></a>
-    </div>
-    ${preview ? '<p class="file-tip">Or touch and hold the photo to save it to Photos.</p>' : ''}`;
+      <a class="btn btn-lg file-save ${preview ? 'btn-tinted' : 'btn-filled'}" download><span>Download</span></a>
+      ${preview ? '<button class="btn btn-filled btn-lg file-done" type="button"><span>Done</span></button>' : ''}
+    </div>`;
   el.querySelector('.clip-kind span').textContent = kind;
   el.querySelector('.file-name').textContent = file.name;
   el.querySelector('.file-size').textContent = formatBytes(file.size);
   el.querySelector('.file-tile').textContent = extensionOf(file.name);
 
+  // A photo is mostly wanted on the clipboard (to paste into Messages), not saved. The page is plain http, where
+  // browsers won't let a page put a picture on the clipboard, so the phone's own menu does it: touch and hold the
+  // photo, then Copy. Nothing here may block that menu (no -webkit-touch-callout: none, no link around the image).
   const image = el.querySelector('.file-preview');
+  const save = el.querySelector('.file-save');
   if (image) {
     el.classList.add('has-preview');
     image.alt = file.name;
+    el.querySelector('.photo-how span').innerHTML = HOVER_POINTER.matches
+      ? 'Right-click the picture, then <strong>Copy Image</strong>.'
+      : 'Touch and hold the photo, then tap <strong>Copy</strong> to paste it anywhere.';
     image.addEventListener('error', () => { // too big, or a format this browser can't show (HEIC outside Safari)
       image.remove();
       el.classList.remove('has-preview');
-      el.querySelector('.file-tip')?.remove();
+      el.querySelector('.photo-how')?.remove();
+      el.querySelector('.file-done')?.remove();
+      save.classList.replace('btn-tinted', 'btn-filled');
     });
     image.src = `/api/outbox/${file.id}/preview`;
+    el.querySelector('.file-done').addEventListener('click', () => {
+      if (el.classList.contains('used')) return;
+      el.classList.add('used');
+      finish(file.id, 'done');
+      forget(file.id);
+    });
   }
 
   // A plain link, so the browser's own download (and its "Save" prompt) handles it; the PC marks it done when all of
   // it has arrived, and this card then says so and folds away.
-  const save = el.querySelector('.file-save');
   save.href = `/api/outbox/${file.id}`;
   save.setAttribute('aria-label', `Download ${file.name}`);
   save.addEventListener('click', () => {
@@ -298,7 +315,7 @@ function downloaded(entry) {
   clearTimeout(save.reset);
   save.classList.add('done');
   save.innerHTML = `${CHECK_ICON}<span>Downloaded</span>`;
-  el.querySelector('.file-tip')?.remove();
+  el.querySelector('.file-done')?.remove();
   announce(`Downloaded ${entry.clip.name}`);
   setTimeout(() => foldAway(el, refresh), DOWNLOADED_LINGER_MS);
 }

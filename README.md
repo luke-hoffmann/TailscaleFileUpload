@@ -45,10 +45,13 @@ Phone → PC is the main path, so the phone page shows nothing from the PC until
 
 - **Send:** in the PC's **Share** card click **Send files…**, drop files anywhere on the Taildrop window, or copy
   files or a picture (say, a screenshot) and press **Ctrl+V** / **Send clipboard**.
-- **Phone:** a **From Your PC** card pops up at the top of the page, with a preview for photos. Tap **Download**
-  (iPhone saves to *Files › Downloads*), or touch and hold the photo to save it to Photos.
-- **One time:** once downloaded or dismissed it leaves both screens, and the PC says so. **Cancel** on the PC takes it
-  back. Up to 50 can wait at once.
+- **Photos are for copying:** a **From Your PC** card pops up at the top of the page with the photo. Touch and hold
+  it, tap **Copy**, and paste it into Messages or anywhere; tap **Done** when finished. Nothing lands in Files or
+  Photos unless you want it (**Download**, or *Save to Photos* in the same menu). There's no one-tap Copy button
+  because the page is plain `http`, where browsers won't let a page put a picture on the clipboard.
+- **Other files:** tap **Download** (iPhone saves to *Files › Downloads*).
+- **One time:** once downloaded, done or dismissed it leaves both screens, and the PC says so. **Cancel** on the PC
+  takes it back. Up to 50 can wait at once.
 - Files you pick or drop are sent from where they are, not copied; moving or deleting one takes it off the phone.
   Pasted pictures are held in the temporary inbox's hidden `.outbox` folder and deleted after download or on close.
 
