@@ -10,3 +10,6 @@ Thumbs.db
 *.user
 .vs/
 __pycache__/
+
+# Windows exe built on Linux by tools/build-exe.sh
+dist/

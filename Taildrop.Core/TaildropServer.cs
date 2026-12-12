@@ -66,6 +66,7 @@ public sealed partial class TaildropServer : IAsyncDisposable
         await _app.StopAsync();
         await _app.DisposeAsync();
         _app = null;
+        ForgetOffers(); // files offered to the phone end with the receiver, like clips
     }
 
     public async ValueTask DisposeAsync()
@@ -103,6 +104,11 @@ public sealed partial class TaildropServer : IAsyncDisposable
             if (req.Path.StartsWithSegments("/api/clips", out var clipsRest))
             {
                 await ClipsAsync(context, clipsRest.Value ?? "");
+                return;
+            }
+            if (req.Path.StartsWithSegments("/api/outbox", out var outboxRest))
+            {
+                await OutboxAsync(context, outboxRest.Value ?? "");
                 return;
             }
             if (req.Path.StartsWithSegments("/api"))

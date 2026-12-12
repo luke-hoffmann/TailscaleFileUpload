@@ -7,6 +7,9 @@ using Taildrop.Core;
 //   copy            copy (and so use up) the newest clip from the phone; prints it
 //   dismiss         dismiss the newest clip from the phone
 //   list            show what is waiting
+//   file <path>     offer a file on this computer to the phone, like "Send files"
+//   unfile          take back the newest file offered to the phone
+//   files           show files waiting for the phone
 var port = 8787;
 var inbox = Path.Combine(Path.GetTempPath(), "Taildrop-dev-" + Guid.NewGuid().ToString("N"));
 for (var i = 0; i < args.Length - 1; i++)
@@ -20,7 +23,7 @@ await using var server = new TaildropServer(inbox);
 await server.StartAsync(IPAddress.Loopback, port);
 Console.WriteLine($"Taildrop dev host: http://127.0.0.1:{port}");
 Console.WriteLine($"Inbox: {inbox}");
-Console.WriteLine("Press Ctrl+C to stop. Commands: send <text> | copy | dismiss | list");
+Console.WriteLine("Press Ctrl+C to stop. Commands: send <text> | copy | dismiss | list | file <path> | unfile | files");
 
 var stop = new TaskCompletionSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.TrySetResult(); };
@@ -49,6 +52,21 @@ _ = Task.Run(() =>
                     break;
                 case "list":
                     foreach (var clip in server.Clips) Console.WriteLine($"clip {clip.From} {clip.Id} {clip.Text.Replace("\n", "\\n")}");
+                    Console.WriteLine("clip end");
+                    break;
+                case "file":
+                    var offered = server.SendFileToPhone(rest.Trim().Trim('"'));
+                    Console.WriteLine($"clip offered {offered.Id} {offered.Name}");
+                    break;
+                case "unfile":
+                    var latest = server.FilesForPhone.FirstOrDefault();
+                    if (latest is null) { Console.WriteLine("clip none"); break; }
+                    server.FinishFile(latest.Id);
+                    Console.WriteLine($"clip unfiled {latest.Id} {latest.Name}");
+                    break;
+                case "files":
+                    foreach (var file in server.FilesForPhone) Console.WriteLine($"clip waiting {file.Id} {file.Name}");
+                    foreach (var done in server.RecentlyDoneClips) Console.WriteLine($"clip done {done.Id} {done.How} {done.By}");
                     Console.WriteLine("clip end");
                     break;
                 case "":

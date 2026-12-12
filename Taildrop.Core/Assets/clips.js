@@ -1,10 +1,11 @@
-// Text and links, both ways, one time each. Things the PC sends appear as cards at the top of the page with a big
-// Copy (and Open, for a link); things sent from here wait in a short list until the PC copies them. Either way a
-// clip disappears from both screens as soon as it is used. The PC keeps clips in memory only.
+// Text and links, both ways, and files from the PC, one time each. Things the PC sends appear as cards at the top of
+// the page (only then: with nothing from the PC, there is no card and no section): a big Copy (and Open, for a link)
+// for text, a picture preview and Download for a file. Text sent from here waits in a short list until the PC
+// copies it. Either way, something disappears from both screens as soon as it is used.
 //
 // Updates arrive over a long poll (GET /api/clips?after=version), which the PC answers as soon as anything changes.
 
-import { checkConnection } from './transfers.js';
+import { checkConnection, formatBytes, FILE_ICON, PHOTO_ICON } from './transfers.js';
 
 const $ = selector => document.querySelector(selector);
 const incoming = $('#incoming');
@@ -21,6 +22,8 @@ const announcer = $('#clipAnnounce');
 const MAX_LENGTH = 100_000;
 const COPIED_LINGER_MS = 900;      // "Copied" stays on the card this long before it folds away
 const FAREWELL_MS = 2600;          // "Copied on your PC" stays on an outgoing row this long
+const DOWNLOADED_LINGER_MS = 1800; // "Downloaded" stays on a file card this long
+const MAX_PREVIEW_BYTES = 40 * 1024 * 1024; // the PC previews pictures up to this size
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 const LINK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4L11.8 5.8"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1.4-1.4"/></svg>';
@@ -28,7 +31,9 @@ const TEXT_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 const CLOSE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg>';
 const CHECK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
 
-/** id -> { clip, el, mine } for everything on screen. */
+const VIDEO_TYPES = /\.(mp4|mov|m4v|webm|mkv|avi)$/i;
+
+/** id -> { clip, el, mine, file } for everything on screen (file: true for a file from the PC). */
 const shown = new Map();
 /** Clips this page already used up, so a poll that raced the DELETE doesn't bring them back. */
 const gone = new Set();
@@ -87,10 +92,11 @@ async function call(method, url, body) {
   return data;
 }
 
-/** Tells the PC a clip is used up. If that fails, the clip comes back on the next update rather than lingering on the PC. */
+/** Tells the PC a clip (or file) is used up. If that fails, it comes back on the next update rather than lingering on the PC. */
 function finish(id, how) {
   gone.add(id);
-  call('DELETE', `/api/clips/${id}?how=${how}`).catch(error => {
+  const url = shown.get(id)?.file ? `/api/outbox/${id}` : `/api/clips/${id}?how=${how}`;
+  call('DELETE', url).catch(error => {
     if (error.status !== 404) gone.delete(id);
   });
 }
@@ -217,6 +223,86 @@ function clampIfLong(el) {
   el.querySelector('.clip-more').hidden = !overflowing;
 }
 
+// ---------- cards: files the PC sent ----------
+
+function extensionOf(name) {
+  const match = /\.([a-z0-9]{1,5})$/i.exec(name);
+  return match ? match[1].toUpperCase().slice(0, 4) : 'FILE';
+}
+
+function fileCard(file) {
+  const el = document.createElement('article');
+  el.className = 'clip-card file-card';
+  el.dataset.id = file.id;
+  const kind = file.isPicture ? 'Photo' : VIDEO_TYPES.test(file.name) ? 'Video' : 'File';
+  const preview = file.isPicture && file.size <= MAX_PREVIEW_BYTES;
+  el.setAttribute('aria-label', `${kind} from your PC`);
+  el.innerHTML = `
+    <div class="clip-head">
+      <span class="clip-kind">${file.isPicture ? PHOTO_ICON : FILE_ICON}<span></span></span>
+      <span class="clip-time"></span>
+      <button class="btn btn-icon clip-dismiss" type="button" aria-label="Dismiss">${CLOSE_ICON}</button>
+    </div>
+    ${preview ? '<img class="file-preview" decoding="async">' : ''}
+    <div class="file-line">
+      <span class="file-tile" aria-hidden="true"></span>
+      <span class="file-meta"><span class="file-name"></span><span class="file-size"></span></span>
+    </div>
+    <div class="clip-actions">
+      <a class="btn btn-filled btn-lg file-save" download><span>Download</span></a>
+    </div>
+    ${preview ? '<p class="file-tip">Or touch and hold the photo to save it to Photos.</p>' : ''}`;
+  el.querySelector('.clip-kind span').textContent = kind;
+  el.querySelector('.file-name').textContent = file.name;
+  el.querySelector('.file-size').textContent = formatBytes(file.size);
+  el.querySelector('.file-tile').textContent = extensionOf(file.name);
+
+  const image = el.querySelector('.file-preview');
+  if (image) {
+    el.classList.add('has-preview');
+    image.alt = file.name;
+    image.addEventListener('error', () => { // too big, or a format this browser can't show (HEIC outside Safari)
+      image.remove();
+      el.classList.remove('has-preview');
+      el.querySelector('.file-tip')?.remove();
+    });
+    image.src = `/api/outbox/${file.id}/preview`;
+  }
+
+  // A plain link, so the browser's own download (and its "Save" prompt) handles it; the PC marks it done when all of
+  // it has arrived, and this card then says so and folds away.
+  const save = el.querySelector('.file-save');
+  save.href = `/api/outbox/${file.id}`;
+  save.setAttribute('aria-label', `Download ${file.name}`);
+  save.addEventListener('click', () => {
+    if (el.classList.contains('used')) return;
+    save.querySelector('span').textContent = 'Downloading…';
+    clearTimeout(save.reset);
+    save.reset = setTimeout(() => { if (!el.classList.contains('used')) save.querySelector('span').textContent = 'Download'; }, 8000);
+  });
+
+  el.querySelector('.clip-dismiss').addEventListener('click', () => {
+    el.classList.add('used');
+    finish(file.id, 'dismissed');
+    forget(file.id);
+  });
+  return el;
+}
+
+/** The phone has the whole file: show it on the button for a moment, then fold the card away. */
+function downloaded(entry) {
+  shown.delete(entry.clip.id);
+  const el = entry.el;
+  el.classList.add('used');
+  const save = el.querySelector('.file-save');
+  clearTimeout(save.reset);
+  save.classList.add('done');
+  save.innerHTML = `${CHECK_ICON}<span>Downloaded</span>`;
+  el.querySelector('.file-tip')?.remove();
+  announce(`Downloaded ${entry.clip.name}`);
+  setTimeout(() => foldAway(el, refresh), DOWNLOADED_LINGER_MS);
+}
+
 // ---------- rows: things sent from here ----------
 
 function row(clip) {
@@ -256,10 +342,10 @@ function farewell(entry, done) {
 
 // ---------- keeping the screen in step with the PC ----------
 
-function add(clip) {
-  const mine = clip.from !== 'computer';
-  const el = mine ? row(clip) : card(clip);
-  shown.set(clip.id, { clip, el, mine });
+function add(clip, file = false) {
+  const mine = !file && clip.from !== 'computer';
+  const el = file ? fileCard(clip) : mine ? row(clip) : card(clip);
+  shown.set(clip.id, { clip, el, mine, file });
   if (mine) {
     outgoing.prepend(el);
   } else {
@@ -271,29 +357,35 @@ function add(clip) {
 
 function apply(data) {
   version = data.version;
-  const live = new Set(data.clips.map(clip => clip.id));
+  const files = data.files || [];
+  const live = new Set([...data.clips, ...files].map(item => item.id));
   const done = new Map((data.done || []).map(entry => [entry.id, entry]));
 
   for (const [id, entry] of [...shown]) {
     if (live.has(id) || gone.has(id)) continue; // still waiting, or used up here (this page folds those away itself)
     if (entry.mine) farewell(entry, done.get(id));
+    else if (entry.file && done.get(id)?.how === 'downloaded') downloaded(entry);
     else forget(id);
   }
 
+  // Oldest first, so the newest ends up on top.
+  const waiting = [...data.clips.map(clip => ({ item: clip, file: false })), ...files.map(file => ({ item: file, file: true }))]
+    .sort((a, b) => a.item.created - b.item.created);
   const fresh = [];
-  for (const clip of [...data.clips].reverse()) { // oldest first, so the newest ends up on top
-    if (gone.has(clip.id) || shown.has(clip.id)) continue;
-    fresh.push(add(clip));
+  for (const { item, file } of waiting) {
+    if (gone.has(item.id) || shown.has(item.id)) continue;
+    fresh.push(add(item, file));
   }
   refresh();
   const arrived = fresh.filter(el => el.classList.contains('clip-card'));
-  for (const el of arrived) clampIfLong(el);
-  if (loaded && arrived.length) {
-    const links = arrived.filter(el => el.querySelector('.clip-text.is-link')).length;
-    announce(arrived.length > 1 ? `${arrived.length} new from your PC`
-      : links ? 'New link from your PC' : 'New text from your PC');
-  }
+  for (const el of arrived) if (!el.classList.contains('file-card')) clampIfLong(el);
+  if (loaded && arrived.length) announce(arrived.length > 1 ? `${arrived.length} new from your PC` : `New ${whatIs(arrived[0])} from your PC`);
   loaded = true;
+}
+
+function whatIs(cardElement) {
+  if (cardElement.classList.contains('file-card')) return cardElement.querySelector('.clip-kind span').textContent.toLowerCase();
+  return cardElement.querySelector('.clip-text.is-link') ? 'link' : 'text';
 }
 
 function refresh() {

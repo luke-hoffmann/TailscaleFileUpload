@@ -119,7 +119,9 @@ sealed partial class MainForm
         {
             var data = new DataObject();
             data.SetFileDropList(paths);
-            _fileList.DoDragDrop(data, DragDropEffects.Copy);
+            _draggingOut = true; // dropped back on this window, it must not go to the phone
+            try { _fileList.DoDragDrop(data, DragDropEffects.Copy); }
+            finally { _draggingOut = false; }
         }
     }
 

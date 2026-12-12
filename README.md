@@ -3,7 +3,8 @@
 A tiny Tailscale-only path from your phone to a temporary inbox on your PC, packaged as a single portable `.exe`.
 Send photos and files, or **scan documents straight from the phone camera**: the page is found, flattened and
 arrives on the PC as a clean, full-resolution JPEG. Nothing is saved on the phone. **Links and text go both ways**,
-one time each: copy, press one button, paste on the other device.
+one time each: copy, press one button, paste on the other device. When you want to, the PC can also **send photos and
+files to the phone**.
 
 ## Use
 
@@ -14,7 +15,8 @@ one time each: copy, press one button, paste on the other device.
    - **Send Photos or Files**: pick anything from the photo library or Files, exactly as before.
 4. On the PC, select files in the inbox and drag them into any Explorer folder, or use **Save selected** / **Save all**.
    Double-click opens a file, **F2** renames it, **Delete** removes it.
-5. For a link or some text, see [Text & links](#text--links).
+5. For a link or some text, see [Text & links](#text--links). To send files the other way, see
+   [PC → phone files](#pc--phone-files).
 
 Tip: in Safari use *Share → Add to Home Screen* so Taildrop is one tap away.
 
@@ -25,16 +27,30 @@ window stops the receiver and permanently deletes the inbox.
 
 A one-time clipboard between the two devices, for the link or snippet you'd otherwise email to yourself.
 
-- **PC → phone:** copy anything on the PC, then click **Send clipboard to phone** in Taildrop (or press **Ctrl+V** in
-  its window). It pops up at the top of the phone page by itself with a big **Copy** button, plus **Open** for a link.
-- **Phone → PC:** paste into **Text & Links** on the phone page and tap **Send**. It appears in the PC's **Clipboard**
+- **PC → phone:** copy a link or text on the PC, then click **Send clipboard** in Taildrop's **Share** card (or press
+  **Ctrl+V** in its window). It pops up at the top of the phone page by itself with a big **Copy** button, plus **Open** for a link.
+- **Phone → PC:** paste into **Text & Links** on the phone page and tap **Send**. It appears in the PC's **Share**
   card with **Copy** (and **Open** for a link); double-clicking the row copies too.
 - **One time:** as soon as it is copied, opened or dismissed, on either side, it disappears from both screens. The
   sender sees what happened ("Your phone copied it"). Clips are kept in memory only, never on disk, and are gone when
   Taildrop closes.
-- Text only (up to 100,000 characters); copied files and images aren't sent this way. Use **Send Photos or Files**.
+- Up to 100,000 characters. Copied files and pictures go as [PC → phone files](#pc--phone-files); from the phone,
+  use **Send Photos or Files**.
 - The phone page is plain `http` over Tailscale, where browsers don't let a page read the clipboard, so on the phone
   you paste with the text field's own **Paste** menu. **Copy** works normally.
+
+## PC → phone files
+
+Phone → PC is the main path, so the phone page shows nothing from the PC until you send something.
+
+- **Send:** in the PC's **Share** card click **Send files…**, drop files anywhere on the Taildrop window, or copy
+  files or a picture (say, a screenshot) and press **Ctrl+V** / **Send clipboard**.
+- **Phone:** a **From Your PC** card pops up at the top of the page, with a preview for photos. Tap **Download**
+  (iPhone saves to *Files › Downloads*), or touch and hold the photo to save it to Photos.
+- **One time:** once downloaded or dismissed it leaves both screens, and the PC says so. **Cancel** on the PC takes it
+  back. Up to 50 can wait at once.
+- Files you pick or drop are sent from where they are, not copied; moving or deleting one takes it off the phone.
+  Pasted pictures are held in the temporary inbox's hidden `.outbox` folder and deleted after download or on close.
 
 ## Scanning
 
@@ -81,7 +97,9 @@ background 5), where the edge editor opens instead.
 
 ## Get the exe
 
-Taildrop.exe is a self-contained build artifact and isn't committed to this repo. Build it yourself on Windows:
+Taildrop.exe is a self-contained build artifact and isn't committed to this repo. On Linux,
+`tools/build-exe.sh` cross-builds it and zips it to `dist/Taildrop.zip` (it fetches Microsoft's .NET 8 SDK on first
+run). Or build it yourself on Windows:
 
 ```powershell
 cd TaildropApp
@@ -106,7 +124,8 @@ used nor needed.
 
 - Listens only on this computer's Tailscale IPv4 address, never on Wi-Fi or the public internet. Anyone on your
   tailnet who opens the page can send files and see text waiting for the phone, just like your own phone can.
-- Answers clipboard requests only when addressed by IP or Tailscale name, so a web page can't use DNS tricks to read them.
+- Answers clipboard and PC → phone file requests only when addressed by IP or Tailscale name, so a web page can't
+  use DNS tricks to read them. Only files you chose to send are served, never the inbox or anything else on the PC.
 - Streams file bytes straight to disk without buffering whole files in memory; interrupted uploads never appear as
   finished files (temporary `.part` files).
 - Never overwrites: same-named files get `(1)`, `(2)`, and so on.
@@ -140,7 +159,8 @@ used nor needed.
 ```bash
 dotnet test Taildrop.Core.Tests                                      # engine + server tests (Linux/macOS/Windows)
 dotnet run --project tools/DevHost                                     # phone page at http://127.0.0.1:8787
-                                                                       # type "send <text>", "copy", "list" to act as the PC's Clipboard card
+                                                                       # type "send <text>", "copy", "list" to act as the PC's Share card,
+                                                                       # "file <path>", "unfile", "files" to offer a file to the phone
 
 # browser tests: needs Chromium (set PLAYWRIGHT_BROWSERS_PATH or let Playwright download one)
 TAILDROP_SAMPLES_DIR=/tmp/samples dotnet test Taildrop.Core.Tests --filter SamplePhotos
@@ -148,7 +168,8 @@ dotnet build tools/DevHost && (cd tools/e2e && npm install) && SAMPLES=/tmp/samp
 # (CHROMIUM=/path/to/chrome uses an installed browser instead of Playwright's own)
 ```
 
-Building the WinForms project itself needs Windows (or a Microsoft .NET SDK with the Windows Desktop workload).
+Building the WinForms project itself needs Windows, or `tools/build-exe.sh` on Linux (Microsoft's .NET 8 SDK, which
+includes the Windows Desktop SDK; Ubuntu's own `dotnet` package doesn't).
 
 ## Third-party software
 

@@ -10,8 +10,8 @@ namespace Taildrop.Core;
 /// <param name="Url">The text as an absolute http(s) address when the whole clip is one link, otherwise null.</param>
 public sealed record Clip(string Id, string Text, string From, DateTimeOffset Created, string? Url);
 
-/// <summary>A clip that was just used up, so the side that sent it can say what happened to it.</summary>
-/// <param name="How">"copied", "opened" or "dismissed".</param>
+/// <summary>A clip (or a file for the phone) that was just used up, so the side that sent it can say what happened to it.</summary>
+/// <param name="How">"copied", "opened" or "dismissed"; for files "downloaded", "dismissed" or "missing".</param>
 /// <param name="By">"phone" or "computer": who used it up.</param>
 public sealed record ClipDone(string Id, string From, string How, string By, DateTimeOffset At);
 
@@ -20,7 +20,8 @@ public sealed record ClipDone(string Id, string From, string How, string By, Dat
 /// (everywhere) as soon as it is copied, opened or dismissed. Nothing is written to disk; closing the app forgets
 /// everything.
 ///
-///   GET    /api/clips?after={version}   current clips; waits up to 25 s for a change when {version} is current
+///   GET    /api/clips?after={version}   current clips (and files for the phone, see TaildropServer.Outbox);
+///                                        waits up to 25 s for a change when {version} is current
 ///   POST   /api/clips  {text}           phone sends a clip to the PC                  -> 201 clip
 ///   DELETE /api/clips/{id}?how=copied   phone used up a clip (copied|opened|dismissed) -> 200
 ///
@@ -51,7 +52,7 @@ public sealed partial class TaildropServer
 
     static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    /// <summary>Raised on a server thread whenever a clip is added or used up.</summary>
+    /// <summary>Raised on a server thread whenever a clip, or a file for the phone, is added or used up.</summary>
     public event Action? ClipsChanged;
 
     /// <summary>Clips waiting to be used, newest first.</summary>
@@ -60,7 +61,7 @@ public sealed partial class TaildropServer
         get { lock (_clipLock) return _clips.AsEnumerable().Reverse().ToList(); }
     }
 
-    /// <summary>Clips used up in the last couple of minutes, newest first.</summary>
+    /// <summary>Clips and files for the phone used up in the last couple of minutes, newest first.</summary>
     public IReadOnlyList<ClipDone> RecentlyDoneClips
     {
         get { lock (_clipLock) { PruneDone(); return _clipsDone.AsEnumerable().Reverse().ToList(); } }
@@ -206,6 +207,7 @@ public sealed partial class TaildropServer
             {
                 version = _clipVersion,
                 clips = _clips.AsEnumerable().Reverse().Select(ClipJson).ToList(),
+                files = _offers.AsEnumerable().Reverse().Select(offer => FileJson(offer.File)).ToList(),
                 done = _clipsDone.Select(done => new { done.Id, done.From, done.How, done.By }).ToList()
             };
         }

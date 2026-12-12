@@ -32,7 +32,8 @@ const sizeOf = name => fs.statSync(path.join(INBOX, name)).size;
 const host = spawn('dotnet', [path.join(root, 'tools/DevHost/bin/Debug/net8.0/DevHost.dll'), '--port', String(PORT), '--inbox', INBOX], { stdio: ['pipe', 'pipe', 'pipe'] });
 host.stderr.on('data', data => process.stderr.write(`[server] ${data}`));
 
-// The DevHost stands in for the desktop window's Clipboard card: "send <text>", "copy", "dismiss", "list".
+// The DevHost stands in for the desktop window's Share card: "send <text>", "copy", "dismiss", "list",
+// "file <path>" (Send files), "unfile" (take the newest back).
 const pcLines = [];
 let pcBuffer = '';
 host.stdout.on('data', data => {
@@ -47,7 +48,7 @@ async function pc(command) {
   const deadline = Date.now() + 5000;
   for (;;) {
     const answer = pcLines.slice(start);
-    if (answer.some(line => /^clip (end|sent|copied|dismissed|none|error)/.test(line))) return answer;
+    if (answer.some(line => /^clip (end|sent|copied|dismissed|none|error|offered|unfiled)/.test(line))) return answer;
     if (Date.now() > deadline) throw new Error(`DevHost did not answer "${command}"`);
     await new Promise(resolve => setTimeout(resolve, 25));
   }
@@ -85,7 +86,11 @@ async function newPage(colorScheme = 'light') {
   const context = await browser.newContext({ ...phone, colorScheme, baseURL: BASE });
   const page = await context.newPage();
   page.problems = [];
-  page.on('console', message => { if (['error', 'warning'].includes(message.type())) page.problems.push(`${message.type()}: ${message.text()}`); });
+  page.on('console', message => {
+    // Headless Chromium warns that it won't show a file picker in a phone-sized window; the tests feed files directly.
+    if (/^File chooser dialog was suppressed/.test(message.text())) return;
+    if (['error', 'warning'].includes(message.type())) page.problems.push(`${message.type()}: ${message.text()}`);
+  });
   page.on('pageerror', error => page.problems.push(`pageerror: ${error.message}`));
   await page.goto('/');
   await page.waitForSelector('#connection[data-state="online"]');
@@ -278,6 +283,53 @@ await step('long text shows its first lines with Show all; everything is still a
   await page.locator('.clip-card').first().locator('.clip-dismiss').click();
   await page.waitForSelector('#incoming', { state: 'hidden' });
   assert.equal((await page.evaluate(() => navigator.clipboard.readText())).split('\n').length, 14);
+});
+
+console.log('\nFiles from the PC');
+await step('nothing from the PC means nothing extra on the phone; a photo shows a preview and Download takes it, once', async () => {
+  assert.ok(await page.locator('#incoming').isHidden(), 'no From Your PC section until the PC sends something');
+  const photo = sample('white-desk.jpg');
+  await pc(`file ${photo}`);
+  const card = page.locator('.file-card');
+  await card.waitFor();
+  assert.equal(await card.locator('.clip-kind').innerText(), 'PHOTO');
+  assert.equal(await card.locator('.file-name').innerText(), 'white-desk.jpg');
+  await page.waitForFunction(() => document.querySelector('.file-preview')?.naturalWidth > 0);
+  assert.ok(await card.locator('.file-tip').isVisible());
+  await page.waitForFunction(() => document.querySelector('#clipAnnounce').textContent === 'New photo from your PC');
+  assert.deepEqual(await overflowing(page), []);
+  await shot(page, '02f-photo-from-pc');
+
+  const [download] = await Promise.all([page.waitForEvent('download'), card.locator('.file-save').click()]);
+  assert.equal(download.suggestedFilename(), 'white-desk.jpg');
+  assert.equal(fs.statSync(await download.path()).size, fs.statSync(photo).size);
+  await page.waitForSelector('.file-save.done');
+  await page.waitForSelector('#incoming', { state: 'hidden', timeout: 6000 });
+  const state = await clipsOnPc();
+  assert.deepEqual(state.files, []);
+  assert.equal(state.done.at(-1).how, 'downloaded');
+  assert.equal(state.done.at(-1).by, 'phone');
+  assert.ok(fs.existsSync(photo), 'the PC keeps its own file');
+});
+
+await step('any file: dismissed on the phone, or taken back by the PC, it goes away on both sides', async () => {
+  const notes = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'Taildrop-pc-')), 'Meeting notes.pdf');
+  fs.writeFileSync(notes, '%PDF-1.4 not really');
+  await pc(`file ${notes}`);
+  const card = page.locator('.file-card');
+  await card.waitFor();
+  assert.equal(await card.locator('.clip-kind').innerText(), 'FILE');
+  assert.equal(await card.locator('.file-tile').innerText(), 'PDF');
+  assert.equal(await card.locator('.file-preview').count(), 0);
+  await shot(page, '02g-file-from-pc');
+  await card.locator('.clip-dismiss').click();
+  await page.waitForSelector('#incoming', { state: 'hidden' });
+  assert.deepEqual((await clipsOnPc()).files, []);
+
+  await pc(`file ${notes}`);
+  await page.locator('.file-card').waitFor();
+  await pc('unfile');
+  await page.waitForSelector('#incoming', { state: 'hidden' });
 });
 
 console.log('\nScan Document');

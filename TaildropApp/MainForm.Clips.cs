@@ -1,19 +1,23 @@
 using System.Diagnostics;
+using System.Drawing.Imaging;
 using System.Text.RegularExpressions;
 using Taildrop.Core;
 
 namespace TaildropApp;
 
-// The Clipboard card above the inbox: one click sends this PC's clipboard to the phone, and links or text sent from
-// the phone wait here with Copy / Open / Dismiss. Every clip is one-time: once it is copied, opened or dismissed
-// (on either side) it disappears from both screens. Clips live in the receiver's memory only.
+// The Share card above the inbox, for everything that isn't a file arriving from the phone (the inbox handles that,
+// and stays the main thing). From here: Send files (or drop files on the window) and Send clipboard (or Ctrl+V: copied
+// text, a link, a picture or files) put things on the phone; links and text sent from the phone wait here with
+// Copy / Open / Dismiss. The phone only shows a "From Your PC" section while something is waiting for it.
+// Everything is one-time: once it is copied, opened, downloaded or dismissed (on either side) it disappears from both
+// screens.
 sealed partial class MainForm
 {
     const int ClipRowHeight = 56;
     const int ClipNoteMs = 6000;
     const int MaxClipRowsShown = 3;
     const int MinInboxListHeight = 150;
-    const string ClipHintDefault = "One-time: gone once copied";
+    const string ClipHintDefault = "One-time: gone once used";
 
     readonly Panel _clipSection = new() { Dock = DockStyle.Top, Height = 140 };
     readonly Panel _clipHeading = new() { Dock = DockStyle.Top, Height = 44 };
@@ -22,21 +26,26 @@ sealed partial class MainForm
     readonly CardPanel _clipCard = new() { Dock = DockStyle.Fill, Padding = new Padding(6) };
     readonly Panel _clipRows = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Visible = false }.Back(t => t.Surface);
     readonly Label _clipEmpty = NewLabel(
-        "Copy a link or some text on this PC, then click Send clipboard to phone (or press Ctrl+V here). Anything you send from your phone shows up here.",
+        "Send files, photos, links or text to your phone: click a button above, press Ctrl+V, or drop files on this window. Text you send from your phone shows up here.",
         UiFonts.Small, Tone.Secondary);
     readonly Label _clipHint = NewLabel(ClipHintDefault, UiFonts.Small, Tone.Secondary);
     readonly StatusLine _clipStatus;
-    readonly RoundedButton _sendClipButton = new("Send clipboard to phone", ButtonKind.Secondary, 214);
+    readonly RoundedButton _sendFilesButton = new("Send files…", ButtonKind.Secondary, 112);
+    readonly RoundedButton _sendClipButton = new("Send clipboard", ButtonKind.Secondary, 136);
     readonly ToolTip _clipTips = new() { InitialDelay = 400, AutoPopDelay = 20000 };
     readonly System.Windows.Forms.Timer _clipTimer = new() { Interval = 1000 };
 
     readonly Dictionary<string, long> _newClips = new(StringComparer.Ordinal); // clip id -> tint expiry (TickCount64)
     HashSet<string> _knownClips = new(StringComparer.Ordinal);
+    Dictionary<string, string> _knownFiles = new(StringComparer.Ordinal);        // file id -> name, while it waits for the phone
+    readonly Dictionary<string, string> _offeredPaths = new(StringComparer.Ordinal); // file id -> full path on this PC
+    string _lastSendFolder = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+    bool _draggingOut; // an inbox file is being dragged out of this window: dropping it back here sends nothing
     int _clipTicks;
 
     Control BuildClipboardSection()
     {
-        var title = NewLabel("Clipboard", UiFonts.Heading, Tone.Text);
+        var title = NewLabel("Share", UiFonts.Heading, Tone.Text);
         title.Dock = DockStyle.Left;
         title.TextAlign = ContentAlignment.MiddleLeft;
 
@@ -46,14 +55,25 @@ sealed partial class MainForm
         _clipHint.Padding = new Padding(10, 2, 8, 0);
         _clipHint.AutoEllipsis = true;
 
+        _sendFilesButton.Dock = DockStyle.Right;
+        _sendFilesButton.Height = 44;
+        _sendFilesButton.TabIndex = 0;
+        _sendFilesButton.AccessibleDescription = "Pick files or photos on this PC to send to Taildrop on your phone. You can also drop files on this window.";
+        _sendFilesButton.Click += (_, _) => PickFilesForPhone();
+        _clipTips.SetToolTip(_sendFilesButton, "Pick files or photos to send to your phone (or drop them on this window)");
+
         _sendClipButton.Dock = DockStyle.Right;
         _sendClipButton.Height = 44;
-        _sendClipButton.Enabled = false; // until the receiver is running
-        _sendClipButton.AccessibleDescription = "Sends the text or link on this PC's clipboard to Taildrop on your phone. Shortcut: Ctrl+V.";
+        _sendClipButton.TabIndex = 1;
+        _sendClipButton.AccessibleDescription = "Sends what you copied on this PC (text, a link, a picture or files) to Taildrop on your phone. Shortcut: Ctrl+V.";
         _sendClipButton.Click += (_, _) => SendClipboardToPhone();
-        _clipTips.SetToolTip(_sendClipButton, "Sends what you copied on this PC to your phone (Ctrl+V)");
+        _clipTips.SetToolTip(_sendClipButton, "Sends what you copied (text, a link, a picture or files) to your phone (Ctrl+V)");
+        SetShareEnabled(false); // until the receiver is running
 
+        // Right-docked: the last added goes furthest right, so this reads [Send files…] [Send clipboard].
         _clipHeading.Controls.Add(_clipHint);
+        _clipHeading.Controls.Add(_sendFilesButton);
+        _clipHeading.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 8 });
         _clipHeading.Controls.Add(_sendClipButton);
         _clipHeading.Controls.Add(title);
 
@@ -90,6 +110,16 @@ sealed partial class MainForm
 
     #region Sending and using clips
 
+    void SetShareEnabled(bool enabled)
+    {
+        _sendFilesButton.Enabled = enabled;
+        _sendClipButton.Enabled = enabled;
+    }
+
+    /// <summary>
+    /// Sends whatever was copied: files copied in Explorer, else text or a link, else a picture (a screenshot, an
+    /// image copied in a browser). Text wins over a picture because apps like Word put both on the clipboard.
+    /// </summary>
     void SendClipboardToPhone()
     {
         if (_server is null)
@@ -98,22 +128,34 @@ sealed partial class MainForm
             return;
         }
 
+        string[] files;
         string text;
-        bool hasFiles;
+        byte[]? picture;
         try
         {
-            text = Clipboard.ContainsText() ? Clipboard.GetText() : "";
-            hasFiles = Clipboard.ContainsFileDropList() || Clipboard.ContainsImage();
+            files = Clipboard.ContainsFileDropList() ? Clipboard.GetFileDropList().Cast<string>().ToArray() : Array.Empty<string>();
+            text = files.Length == 0 && Clipboard.ContainsText() ? Clipboard.GetText() : "";
+            picture = files.Length == 0 && string.IsNullOrWhiteSpace(text) ? ClipboardPicture() : null;
         }
-        catch
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or ThreadStateException or ArgumentException)
         {
             ShowClipNote("Couldn't read the clipboard. Try again.", Tone.Danger);
             return;
         }
 
+        if (files.Length > 0)
+        {
+            SendFilesToPhone(files);
+            return;
+        }
+        if (picture is not null)
+        {
+            SendPictureToPhone(picture);
+            return;
+        }
         if (string.IsNullOrWhiteSpace(text))
         {
-            ShowClipNote(hasFiles ? "Only text and links can be sent." : "Nothing to send. Copy some text first.", Tone.Danger);
+            ShowClipNote("Nothing to send. Copy some text, a link, a picture or files first.", Tone.Danger);
             return;
         }
         if (_server.Clips.Any(clip => clip.From == "computer" && clip.Text == text))
@@ -132,6 +174,138 @@ sealed partial class MainForm
             ShowClipNote(ex.Message, Tone.Danger);
         }
     }
+
+    /// <summary>A picture on the clipboard as PNG bytes, or null. Prefers the app's own PNG (keeps transparency).</summary>
+    static byte[]? ClipboardPicture()
+    {
+        if (Clipboard.ContainsData("PNG") && Clipboard.GetData("PNG") is MemoryStream png && png.Length > 0) return png.ToArray();
+        if (!Clipboard.ContainsImage()) return null;
+        using var image = Clipboard.GetImage();
+        if (image is null) return null;
+        using var stream = new MemoryStream();
+        image.Save(stream, ImageFormat.Png);
+        return stream.ToArray();
+    }
+
+    void SendPictureToPhone(byte[] png)
+    {
+        if (_server is null) return;
+        try
+        {
+            var file = _server.SendDataToPhone($"Picture {DateTime.Now:yyyy-MM-dd HH.mm.ss}.png", png);
+            ShowClipNote("Sent the copied picture to your phone.", Tone.Accent);
+            _knownFiles[file.Id] = file.Name;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            ShowClipNote(ex.Message, Tone.Danger);
+        }
+    }
+
+    void PickFilesForPhone()
+    {
+        if (_server is null) return;
+        using var picker = new OpenFileDialog
+        {
+            Title = "Send to your phone",
+            Multiselect = true,
+            CheckFileExists = true,
+            Filter = "All files (*.*)|*.*|Photos and videos|*.jpg;*.jpeg;*.png;*.heic;*.gif;*.webp;*.mp4;*.mov",
+            InitialDirectory = Directory.Exists(_lastSendFolder) ? _lastSendFolder : ""
+        };
+        if (picker.ShowDialog(this) != DialogResult.OK || picker.FileNames.Length == 0) return;
+        _lastSendFolder = Path.GetDirectoryName(picker.FileNames[0]) ?? _lastSendFolder;
+        SendFilesToPhone(picker.FileNames);
+    }
+
+    /// <summary>Offers files to the phone (read from where they are when the phone downloads them). Folders are skipped.</summary>
+    void SendFilesToPhone(IReadOnlyCollection<string> paths)
+    {
+        if (_server is null)
+        {
+            ShowClipNote("Taildrop isn't running yet.", Tone.Danger);
+            return;
+        }
+
+        var waiting = _offeredPaths.Values.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        int sent = 0, already = 0, folders = 0;
+        string? name = null;
+        string? problem = null;
+        foreach (var path in paths)
+        {
+            if (Directory.Exists(path)) { folders++; continue; }
+            try
+            {
+                var full = Path.GetFullPath(path);
+                if (!waiting.Add(full)) { already++; continue; }
+                var file = _server.SendFileToPhone(full);
+                _offeredPaths[file.Id] = full;
+                _knownFiles[file.Id] = file.Name;
+                name = file.Name;
+                sent++;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                problem ??= ex.Message;
+                if (ex is InvalidOperationException) break; // too many waiting: the rest would fail the same way
+            }
+        }
+
+        if (sent > 0)
+        {
+            var what = sent == 1 ? name : $"{sent} files";
+            var extra = problem is not null ? $" {problem}" : folders > 0 ? " Folders were skipped." : "";
+            ShowClipNote($"Sent {what} to your phone.{extra}", extra.Length == 0 ? Tone.Accent : Tone.Danger);
+        }
+        else if (problem is not null) ShowClipNote(problem, Tone.Danger);
+        else if (folders > 0) ShowClipNote("Folders can't be sent. Pick the files inside.", Tone.Danger);
+        else if (already > 0) ShowClipNote("Already waiting on your phone.", Tone.Secondary);
+    }
+
+    void CancelFile(PhoneFile file)
+    {
+        _server?.FinishFile(file.Id);
+        ShowClipNote("Taken back.", Tone.Secondary);
+    }
+
+    #endregion
+
+    #region Dropping files on the window
+
+    /// <summary>Lets files dropped anywhere on the window go to the phone. Call again for controls added later.</summary>
+    void EnableFileDrop(Control control)
+    {
+        control.AllowDrop = true;
+        control.DragEnter += Window_DragEnter;
+        control.DragOver += Window_DragOver;
+        control.DragDrop += Window_DragDrop;
+        foreach (Control child in control.Controls) EnableFileDrop(child);
+    }
+
+    bool CanTakeDrop(IDataObject? data) =>
+        !_draggingOut && _server is not null && data?.GetDataPresent(DataFormats.FileDrop) == true;
+
+    void Window_DragEnter(object? sender, DragEventArgs e)
+    {
+        e.Effect = CanTakeDrop(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+        if (e.Effect == DragDropEffects.Copy && _clipHint.Text != DropHint) ShowClipNote(DropHint, Tone.Accent);
+    }
+
+    const string DropHint = "Drop to send to your phone";
+
+    void Window_DragOver(object? sender, DragEventArgs e) =>
+        e.Effect = CanTakeDrop(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+
+    void Window_DragDrop(object? sender, DragEventArgs e)
+    {
+        if (!CanTakeDrop(e.Data) || e.Data!.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length == 0) return;
+        // After the drop returns, so Explorer isn't kept waiting.
+        BeginInvoke(new Action(() => SendFilesToPhone(paths)));
+    }
+
+    #endregion
+
+    #region Using clips from the phone
 
     void CopyClip(Clip clip)
     {
@@ -190,6 +364,7 @@ sealed partial class MainForm
     {
         if (IsDisposed) return;
         var clips = _server?.Clips ?? Array.Empty<Clip>();
+        var files = _server?.FilesForPhone ?? Array.Empty<PhoneFile>();
         var done = _server?.RecentlyDoneClips ?? Array.Empty<ClipDone>();
 
         // Something from the phone: tint it for a moment and flash the taskbar, like a new file.
@@ -217,6 +392,22 @@ sealed partial class MainForm
         _knownClips = current;
         foreach (var stale in _newClips.Keys.Where(id => !current.Contains(id)).ToList()) _newClips.Remove(stale);
 
+        // A file this PC offered is gone: say whether the phone took it.
+        var waitingFiles = files.ToDictionary(file => file.Id, file => file.Name, StringComparer.Ordinal);
+        foreach (var (id, name) in _knownFiles.Where(known => !waitingFiles.ContainsKey(known.Key)))
+        {
+            var ended = done.FirstOrDefault(entry => entry.Id == id);
+            if (ended is null || ended.By == "computer" && ended.How != "missing") continue; // taken back here: already said so
+            ShowClipNote(ended.How switch
+            {
+                "downloaded" => $"Your phone downloaded {name}.",
+                "missing" => $"{name} was moved or deleted on this PC, so it was taken off your phone.",
+                _ => $"{name} was dismissed on your phone."
+            }, ended.How switch { "downloaded" => Tone.Accent, "missing" => Tone.Danger, _ => Tone.Secondary });
+        }
+        _knownFiles = waitingFiles;
+        foreach (var gone in _offeredPaths.Keys.Where(id => !waitingFiles.ContainsKey(id)).ToList()) _offeredPaths.Remove(gone);
+
         var focusWasInRows = _clipRows.ContainsFocus;
         _clipRows.SuspendLayout();
         try
@@ -224,23 +415,31 @@ sealed partial class MainForm
             var old = _clipRows.Controls.Cast<Control>().ToList();
             _clipRows.Controls.Clear();
             foreach (var control in old) control.Dispose();
-            // Docked to the top, last added on top: add oldest first so the newest clip leads.
-            var ordered = clips.Reverse().ToList();
+            // Docked to the top, last added on top: add oldest first so the newest leads.
+            var ordered = clips.Select(clip => (clip.Created, Make: (Func<bool, ClipRow>)(separator => MakeClipRow(clip, separator))))
+                .Concat(files.Select(file => (file.Created, Make: (Func<bool, ClipRow>)(separator => MakeFileRow(file, separator)))))
+                .OrderBy(entry => entry.Created)
+                .ToList();
             for (var i = 0; i < ordered.Count; i++)
-                _clipRows.Controls.Add(MakeClipRow(ordered[i], separator: i > 0));
+            {
+                var row = ordered[i].Make(i > 0);
+                EnableFileDrop(row);
+                _clipRows.Controls.Add(row);
+            }
         }
         finally
         {
             _clipRows.ResumeLayout(true);
         }
 
-        _clipRows.Visible = clips.Count > 0;
-        _clipEmpty.Visible = clips.Count == 0;
+        var any = _clipRows.Controls.Count > 0;
+        _clipRows.Visible = any;
+        _clipEmpty.Visible = !any;
         LayoutClipboard();
         if (focusWasInRows)
         {
             if (_clipRows.Controls.Count > 0) _clipRows.Controls[^1].SelectNextControl(null, true, true, true, false);
-            else _sendClipButton.Focus();
+            else _sendFilesButton.Focus();
         }
     }
 
@@ -269,6 +468,21 @@ sealed partial class MainForm
         {
             row.AddButton("Cancel", ButtonKind.Plain, 88, () => DismissClip(clip));
         }
+        return row;
+    }
+
+    ClipRow MakeFileRow(PhoneFile file, bool separator)
+    {
+        var row = new ClipRow(ExtensionLabel(file.Name))
+        {
+            Dock = DockStyle.Top,
+            Height = this.Px(ClipRowHeight),
+            Separator = separator,
+            Tag = file
+        };
+        row.Preview.Text = file.Name;
+        row.Meta.Text = $"{FormatFileSize(file.Size)} · waiting for your phone to download it";
+        row.AddButton("Cancel", ButtonKind.Plain, 88, () => CancelFile(file));
         return row;
     }
 
@@ -320,7 +534,7 @@ sealed partial class MainForm
         return Math.Clamp(room / this.Px(ClipRowHeight), 1, MaxClipRowsShown);
     }
 
-    /// <summary>A short note in the Clipboard heading; it goes back to the one-time hint after a few seconds.</summary>
+    /// <summary>A short note in the Share heading; it goes back to the one-time hint after a few seconds.</summary>
     void ShowClipNote(string text, Tone tone) => _clipStatus.Show(text, tone);
 
     void ClipTimer_Tick()

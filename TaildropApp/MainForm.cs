@@ -108,6 +108,7 @@ sealed partial class MainForm : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         ResumeLayout(false);
 
+        EnableFileDrop(this); // files dropped anywhere on the window go to the phone
         Shown += MainForm_Shown;
         FormClosing += MainForm_FormClosing;
         SystemEvents.UserPreferenceChanged += SystemEvents_UserPreferenceChanged;
@@ -317,7 +318,7 @@ sealed partial class MainForm : Form
         pane.Controls.Add(statusRow);
         pane.Controls.Add(footer);
         pane.Controls.Add(headingRow);
-        pane.Controls.Add(BuildClipboardSection()); // added last, so it sits above the inbox
+        pane.Controls.Add(BuildClipboardSection()); // the Share card; added last, so it sits above the inbox
         pane.Resize += (_, _) => LayoutClipboard();
 
         BuildMenu();
@@ -539,7 +540,7 @@ sealed partial class MainForm : Form
         _copyTimer.Stop();
         _copyButton.Text = "Copy link";
         _copyButton.Enabled = false;
-        _sendClipButton.Enabled = false;
+        SetShareEnabled(false);
     }
 
     void SetReadyState(string url)
@@ -563,7 +564,7 @@ sealed partial class MainForm : Form
         _messageLabel.Fore(Tone.Text);
         _copyButton.Text = "Copy link";
         _copyButton.Enabled = true;
-        _sendClipButton.Enabled = true;
+        SetShareEnabled(true);
     }
 
     void SetErrorState(string message)
@@ -581,7 +582,7 @@ sealed partial class MainForm : Form
         _copyTimer.Stop();
         _copyButton.Text = "Try again";
         _copyButton.Enabled = true;
-        _sendClipButton.Enabled = false;
+        SetShareEnabled(false);
     }
 
     void SetQr(Bitmap? bitmap, string placeholder)
