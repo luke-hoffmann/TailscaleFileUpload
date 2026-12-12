@@ -190,7 +190,7 @@ function percent(job) { return job.total ? Math.round((job.loaded / job.total) *
 function button(label, className, handler) {
   const element = document.createElement('button');
   element.type = 'button';
-  element.className = `row-btn ${className}`;
+  element.className = `btn btn-plain ${className}`;
   element.textContent = label;
   element.addEventListener('click', event => { event.stopPropagation(); handler(); });
   return element;
@@ -235,9 +235,9 @@ export function render(job) {
   const trailing = li.querySelector('.trailing');
   trailing.textContent = '';
   if (job.state === 'queued' || job.state === 'sending') {
-    if (job.kind === 'file') trailing.append(button('Cancel', 'quiet', () => cancel(job)));
+    if (job.kind === 'file') trailing.append(button('Cancel', 'btn-quiet', () => cancel(job)));
   } else if (job.state === 'failed') {
-    trailing.append(button('Retry', '', () => retry(job)), button('Remove', 'quiet', () => removeJob(job)));
+    trailing.append(button('Retry', '', () => retry(job)), button('Remove', 'btn-quiet', () => removeJob(job)));
   } else if (job.scan) {
     trailing.insertAdjacentHTML('beforeend', CHEVRON);
   }

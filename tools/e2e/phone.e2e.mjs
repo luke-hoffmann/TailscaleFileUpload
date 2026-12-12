@@ -181,6 +181,7 @@ await step('PC → phone: a link shows up by itself; Copy puts it on the clipboa
   const card = page.locator('.clip-card');
   assert.equal(await card.locator('.clip-kind').innerText(), 'LINK');
   assert.equal(await card.locator('.clip-text').innerText(), url);
+  await page.waitForFunction(() => document.querySelector('#clipAnnounce').textContent === 'New link from your PC');
   const open = card.locator('a.clip-open');
   assert.equal(await open.getAttribute('href'), url);
   assert.equal(await open.getAttribute('target'), '_blank');
@@ -243,7 +244,7 @@ await step('dismiss (from the PC) and cancel (from the phone) take a clip away o
   await page.fill('#clipText', 'oops, wrong thing');
   await page.click('#clipSend');
   await page.waitForSelector('#outgoing .clip-row');
-  await page.click('#outgoing .row-btn');
+  await page.click('#outgoing .btn');
   await page.waitForSelector('#outgoing', { state: 'hidden' });
   assert.deepEqual((await clipsOnPc()).clips, []);
 
@@ -306,6 +307,13 @@ await step('look: Black & White replaces the same file on the PC', async () => {
   assert.deepEqual(scans(), [name]);
   assert.notEqual(sizeOf(name), before);
   await shot(page, '04-scan-bw');
+  // a radio group: only the ticked look is a tab stop, and arrow keys move the tick (and keep focus on it)
+  assert.deepEqual(await page.$$eval('.segmented [data-filter]', buttons => buttons.map(b => b.tabIndex)), [-1, -1, 0, -1]);
+  await page.focus('[data-filter="bw"]');
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(() => document.querySelector('[data-filter="gray"]').getAttribute('aria-checked') === 'true');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.filter), 'gray');
+  await page.waitForFunction(() => document.querySelector('#resultBusy').hidden);
   await page.click('[data-filter="auto"]');
   await page.waitForFunction(() => document.querySelector('[data-filter="auto"]').getAttribute('aria-checked') === 'true');
   await page.waitForFunction(() => document.querySelector('#resultBusy').hidden);
@@ -455,7 +463,7 @@ await step('dark mode and very large text still fit', async () => {
   await dark.waitForSelector('#outgoing .clip-row');
   await shot(dark, '12b-clips-dark');
   await dark.click('.clip-dismiss');
-  await dark.click('#outgoing .row-btn');
+  await dark.click('#outgoing .btn');
   await dark.waitForSelector('#incoming', { state: 'hidden' });
   await dark.setInputFiles('#camera', sample('a4-tilted.jpg'));
   await dark.waitForSelector('#view-result:not([hidden])', { timeout: 30000 });

@@ -21,7 +21,7 @@ sealed partial class MainForm
         rect.X += e.ColumnIndex == 0 ? NameInset : 0;
         rect.Width -= (e.ColumnIndex == 0 ? NameInset : 0) + this.Px(right ? 16 : 8);
         if (rect.Width <= 0) return;
-        TextRenderer.DrawText(g, e.Header?.Text.ToUpperInvariant() ?? "", UiFonts.CaptionStrong, rect, Palette.Muted,
+        TextRenderer.DrawText(g, e.Header?.Text.ToUpperInvariant() ?? "", UiFonts.CaptionStrong, rect, Palette.TextSecondary,
             TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
             (right ? TextFormatFlags.Right : TextFormatFlags.Left));
     }
@@ -29,32 +29,33 @@ sealed partial class MainForm
     void FileList_DrawItem(object? sender, DrawListViewItemEventArgs e)
     {
         var g = e.Graphics;
+        var theme = Palette.Current;
         var item = e.Item;
         var row = new Rectangle(0, e.Bounds.Top, _fileList.ClientSize.Width, e.Bounds.Height);
         using (var back = new SolidBrush(Palette.Surface)) g.FillRectangle(back, row);
 
         var listFocused = _fileList.Focused;
         var selected = item.Selected;
-        var onGreen = selected && listFocused;
+        var onAccent = selected && (listFocused || theme.IsHighContrast); // High Contrast always shows selection in system colours
         var recent = IsRecent(item.Text);
         var plate = Rectangle.Inflate(row, -this.Px(4), -this.Px(2));
 
         Color? plateColor = null;
-        if (selected) plateColor = listFocused ? Palette.Green : Palette.SelectionIdle;
-        else if (recent) plateColor = Palette.GreenPale;
-        else if (ReferenceEquals(item, _fileList.HotItem)) plateColor = Palette.Hover;
+        if (selected) plateColor = onAccent ? theme.Accent : theme.SelectionIdle;
+        else if (recent) plateColor = theme.AccentSoft;
+        else if (ReferenceEquals(item, _fileList.HotItem)) plateColor = theme.Hover;
 
         g.SmoothingMode = SmoothingMode.AntiAlias;
         if (plateColor is { } fill)
         {
-            using var path = UiKit.RoundedRect(plate, this.Px(8));
+            using var path = UiKit.RoundedRect(plate, this.Px(Corners.Row));
             using var brush = new SolidBrush(fill);
             g.FillPath(brush, path);
         }
 
         var tile = new Rectangle(plate.Left + this.Px(10), row.Top + (row.Height - this.Px(24)) / 2, this.Px(32), this.Px(24));
-        using (var path = UiKit.RoundedRect(tile, this.Px(6)))
-        using (var brush = new SolidBrush(onGreen ? Color.FromArgb(60, Color.White) : recent && !selected ? Color.White : Palette.GreenPale))
+        using (var path = UiKit.RoundedRect(tile, this.Px(Corners.Tile)))
+        using (var brush = new SolidBrush(onAccent ? theme.TileOnAccent : recent && !selected ? theme.Surface : theme.AccentSoft))
         {
             g.FillPath(brush, path);
         }
@@ -62,15 +63,15 @@ sealed partial class MainForm
 
         if (plateColor is null)
         {
-            using var separator = new Pen(Color.FromArgb(236, 239, 233));
+            using var separator = new Pen(theme.Separator);
             g.DrawLine(separator, plate.Left + this.Px(10), row.Bottom - 1, plate.Right - this.Px(10), row.Bottom - 1);
         }
 
         const TextFormatFlags common = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
-        var ink = onGreen ? Color.White : Palette.Ink;
-        var muted = onGreen ? Color.FromArgb(222, 241, 229) : Palette.Muted;
+        var ink = onAccent ? theme.OnAccent : theme.Text;
+        var muted = onAccent ? theme.OnAccentSecondary : theme.TextSecondary;
 
-        TextRenderer.DrawText(g, ExtensionLabel(item.Text), UiFonts.Tile, tile, onGreen ? Color.White : Palette.Green,
+        TextRenderer.DrawText(g, ExtensionLabel(item.Text), UiFonts.Tile, tile, onAccent ? theme.OnAccent : theme.AccentText,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
 
         var nameWidth = _fileList.Columns[0].Width;
@@ -182,7 +183,7 @@ sealed partial class MainForm
         var name = Path.GetFileName(path);
         if (!File.Exists(path))
         {
-            ShowStatus($"{name} is no longer in the inbox.", Palette.Red);
+            ShowStatus($"{name} is no longer in the inbox.", Tone.Danger);
             RefreshTemporaryInbox();
             return;
         }
@@ -199,7 +200,7 @@ sealed partial class MainForm
         }
         catch (Exception ex)
         {
-            ShowStatus($"Could not open {name}: {ex.Message}", Palette.Red);
+            ShowStatus($"Could not open {name}: {ex.Message}", Tone.Danger);
         }
     }
 
@@ -231,9 +232,9 @@ sealed partial class MainForm
         RefreshTemporaryInbox();
         _pendingIndex = null; // consumed by the rebuild above, or not needed if nothing changed
         if (failure is not null)
-            ShowStatus($"Could not remove everything. {failure}", Palette.Red);
+            ShowStatus($"Could not remove everything. {failure}", Tone.Danger);
         else
-            ShowStatus($"Removed {removed} file{(removed == 1 ? "" : "s")} from the inbox.", Palette.Muted);
+            ShowStatus($"Removed {removed} file{(removed == 1 ? "" : "s")} from the inbox.", Tone.Secondary);
     }
 
     void BeginRename()
@@ -283,7 +284,7 @@ sealed partial class MainForm
         var cleaned = SanitizeFileName(typed);
         if (cleaned.Length == 0)
         {
-            ShowStatus("A file name cannot be empty.", Palette.Red);
+            ShowStatus("A file name cannot be empty.", Tone.Danger);
             return null;
         }
         var oldExtension = Path.GetExtension(oldName);
@@ -292,7 +293,7 @@ sealed partial class MainForm
 
         if (!File.Exists(oldPath))
         {
-            ShowStatus($"{oldName} is no longer in the inbox.", Palette.Red);
+            ShowStatus($"{oldName} is no longer in the inbox.", Tone.Danger);
             return null;
         }
 
@@ -307,7 +308,7 @@ sealed partial class MainForm
         }
         catch (Exception ex)
         {
-            ShowStatus($"Could not rename {oldName}: {ex.Message}", Palette.Red);
+            ShowStatus($"Could not rename {oldName}: {ex.Message}", Tone.Danger);
             return null;
         }
 
@@ -491,7 +492,7 @@ sealed partial class MainForm
         _lastSaveFolder = folder;
         _saving = true;
         UpdateActionStates();
-        ShowStatus($"Saving {sources.Count} file{(sources.Count == 1 ? "" : "s")}...", Palette.Muted);
+        ShowStatus($"Saving {sources.Count} file{(sources.Count == 1 ? "" : "s")}…", Tone.Secondary);
 
         var saved = new List<string>();
         string? failure = null;
@@ -520,11 +521,11 @@ sealed partial class MainForm
         var folderName = Path.GetFileName(folder.TrimEnd('\\', '/'));
         if (folderName.Length == 0) folderName = folder;
         if (failure is not null)
-            ShowStatus($"Saved {saved.Count} of {sources.Count}. Could not save {failure}", Palette.Red);
+            ShowStatus($"Saved {saved.Count} of {sources.Count}. Could not save {failure}", Tone.Danger);
         else if (saved.Count == 0)
-            ShowStatus("Nothing to save: those files are no longer in the inbox.", Palette.Red);
+            ShowStatus("Nothing to save: those files are no longer in the inbox.", Tone.Danger);
         else
-            ShowStatus($"Saved {saved.Count} file{(saved.Count == 1 ? "" : "s")} to {folderName}", Palette.Green, saved[0]);
+            ShowStatus($"Saved {saved.Count} file{(saved.Count == 1 ? "" : "s")} to {folderName}", Tone.Accent, saved[0]);
     }
 
     #endregion

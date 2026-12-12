@@ -16,6 +16,7 @@ const sendButton = $('#clipSend');
 const pasteButton = $('#clipPaste');
 const note = $('#composerNote');
 const outgoing = $('#outgoing');
+const announcer = $('#clipAnnounce');
 
 const MAX_LENGTH = 100_000;
 const COPIED_LINGER_MS = 900;      // "Copied" stays on the card this long before it folds away
@@ -32,6 +33,13 @@ const shown = new Map();
 /** Clips this page already used up, so a poll that raced the DELETE doesn't bring them back. */
 const gone = new Set();
 let version = 0;
+let loaded = false; // the first answer fills the page silently; later arrivals are announced
+
+/** Tells screen-reader users what changed, without reading out whole cards. */
+function announce(message) {
+  announcer.textContent = '';
+  setTimeout(() => { announcer.textContent = message; }, 50); // a fresh change, so the same words are read again
+}
 
 // ---------- clipboard ----------
 
@@ -134,13 +142,13 @@ function card(clip) {
     <div class="clip-head">
       <span class="clip-kind">${clip.url ? LINK_ICON : TEXT_ICON}<span></span></span>
       <span class="clip-time"></span>
-      <button class="clip-dismiss" type="button" aria-label="Dismiss">${CLOSE_ICON}</button>
+      <button class="btn btn-icon clip-dismiss" type="button" aria-label="Dismiss">${CLOSE_ICON}</button>
     </div>
     <p class="clip-text"></p>
-    <button class="text-button clip-more" type="button" hidden>Show all</button>
+    <button class="btn btn-plain btn-link clip-more" type="button" hidden>Show All</button>
     <p class="clip-note" role="status"></p>
     <div class="clip-actions">
-      <button class="action primary compact clip-copy" type="button"><span>Copy</span></button>
+      <button class="btn btn-filled btn-lg clip-copy" type="button"><span>Copy</span></button>
     </div>`;
   el.querySelector('.clip-kind span').textContent = kind;
   const text = el.querySelector('.clip-text');
@@ -150,7 +158,7 @@ function card(clip) {
   const actions = el.querySelector('.clip-actions');
   if (clip.url) {
     const open = document.createElement('a');
-    open.className = 'action tinted compact clip-open';
+    open.className = 'btn btn-tinted btn-lg clip-open';
     open.href = clip.url;
     open.target = '_blank';
     open.rel = 'noopener noreferrer';
@@ -200,7 +208,7 @@ function card(clip) {
   return el;
 }
 
-/** Long text shows its first lines and a "Show all" button (copy always takes the whole thing). */
+/** Long text shows its first lines and a "Show All" button (copy always takes the whole thing). */
 function clampIfLong(el) {
   const text = el.querySelector('.clip-text');
   text.classList.add('clamped');
@@ -220,7 +228,7 @@ function row(clip) {
   li.querySelector('.name').textContent = oneLine(clip.text);
   const cancel = document.createElement('button');
   cancel.type = 'button';
-  cancel.className = 'row-btn quiet';
+  cancel.className = 'btn btn-plain btn-quiet';
   cancel.textContent = 'Cancel';
   cancel.setAttribute('aria-label', 'Cancel sending');
   cancel.addEventListener('click', () => {
@@ -238,7 +246,9 @@ function farewell(entry, done) {
   shown.delete(entry.clip.id);
   const li = entry.el;
   li.dataset.state = done?.how === 'dismissed' ? 'ended' : 'sent';
-  li.querySelector('.status').textContent = FAREWELLS[done?.how] || 'Picked up on your PC';
+  const said = FAREWELLS[done?.how] || 'Picked up on your PC';
+  li.querySelector('.status').textContent = said;
+  announce(`${said}: ${oneLine(entry.clip.text)}`);
   li.querySelector('.trailing').textContent = '';
   if (done?.how !== 'dismissed') li.querySelector('.thumb').innerHTML = CHECK_ICON;
   setTimeout(() => foldAway(li, refresh), FAREWELL_MS);
@@ -276,7 +286,14 @@ function apply(data) {
     fresh.push(add(clip));
   }
   refresh();
-  for (const el of fresh) if (el.classList.contains('clip-card')) clampIfLong(el);
+  const arrived = fresh.filter(el => el.classList.contains('clip-card'));
+  for (const el of arrived) clampIfLong(el);
+  if (loaded && arrived.length) {
+    const links = arrived.filter(el => el.querySelector('.clip-text.is-link')).length;
+    announce(arrived.length > 1 ? `${arrived.length} new from your PC`
+      : links ? 'New link from your PC' : 'New text from your PC');
+  }
+  loaded = true;
 }
 
 function refresh() {

@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 using Taildrop.Core;
 
 namespace TaildropApp;
@@ -26,10 +27,10 @@ sealed partial class MainForm : Form
 
     // Connect card
     readonly StatusDot _statusDot = new();
-    readonly Label _statusLabel = NewLabel("Starting...", UiFonts.BodyStrong, Palette.Muted);
-    readonly Label _captionLabel = NewLabel("", UiFonts.Small, Palette.Muted);
-    readonly QrView _qrView = new() { Placeholder = "Starting..." };
-    readonly Label _messageLabel = NewLabel("Finding your Tailscale address...", UiFonts.Body, Palette.Muted);
+    readonly Label _statusLabel = NewLabel("Starting…", UiFonts.BodyStrong, Tone.Secondary);
+    readonly Label _captionLabel = NewLabel("", UiFonts.Small, Tone.Secondary);
+    readonly QrView _qrView = new() { Placeholder = "Starting…" };
+    readonly Label _messageLabel = NewLabel("Finding your Tailscale address…", UiFonts.Body, Tone.Secondary);
     // Doubles as "Try again" when the receiver could not start.
     readonly RoundedButton _copyButton = new("Copy link", ButtonKind.Primary);
 
@@ -39,18 +40,18 @@ sealed partial class MainForm : Form
     readonly RoundedButton _saveSelectedButton = new("Save selected", ButtonKind.Primary, 140);
     readonly RoundedButton _saveAllButton = new("Save all", ButtonKind.Secondary, 100);
     readonly RoundedButton _removeButton = new("Remove", ButtonKind.Plain, 100);
-    readonly Label _resultLabel = NewLabel("", UiFonts.Small, Palette.Muted);
+    readonly Label _resultLabel = NewLabel("", UiFonts.Small, Tone.Secondary);
     readonly LinkLabel _revealLink = new();
     readonly ContextMenuStrip _menu = new() { Font = UiFonts.Body, ShowImageMargin = false };
     readonly ToolStripMenuItem _openItem = new("Open");
-    readonly ToolStripMenuItem _saveItem = new("Save...");
+    readonly ToolStripMenuItem _saveItem = new("Save…");
     readonly ToolStripMenuItem _renameItem = new("Rename") { ShortcutKeyDisplayString = "F2" };
     readonly ToolStripMenuItem _removeItem = new("Remove from inbox") { ShortcutKeyDisplayString = "Del" };
     readonly ImageList _rowSizer = new() { ColorDepth = ColorDepth.Depth32Bit };
 
     readonly System.Windows.Forms.Timer _inboxTimer = new() { Interval = 400 };
     readonly System.Windows.Forms.Timer _copyTimer = new() { Interval = 1400 };
-    readonly System.Windows.Forms.Timer _statusTimer = new() { Interval = StatusClearMs };
+    readonly StatusLine _inboxStatus;
 
     readonly Dictionary<string, long> _recent = new(StringComparer.OrdinalIgnoreCase); // file name -> tint expiry (TickCount64)
     HashSet<string> _knownNames = new(StringComparer.OrdinalIgnoreCase);
@@ -76,8 +77,7 @@ sealed partial class MainForm : Form
     {
         SuspendLayout();
         Text = "Taildrop";
-        BackColor = Palette.Background;
-        ForeColor = Palette.Ink;
+        this.Back(t => t.Background).Fore(t => t.Text);
         Font = UiFonts.Body;
         DoubleBuffered = true;
         StartPosition = FormStartPosition.CenterScreen;
@@ -99,7 +99,9 @@ sealed partial class MainForm : Form
 
         _copyTimer.Tick += (_, _) => { _copyButton.Text = "Copy link"; _copyTimer.Stop(); };
         _inboxTimer.Tick += (_, _) => RefreshTemporaryInbox();
-        _statusTimer.Tick += (_, _) => ShowStatus("", Palette.Muted);
+        _inboxStatus = new StatusLine(_resultLabel, "", StatusClearMs);
+        _inboxStatus.Cleared += () => { _revealPath = null; _revealLink.Visible = false; };
+        _clipStatus = new StatusLine(_clipHint, ClipHintDefault, ClipNoteMs);
 
         // Everything above is authored at 96 dpi; the form scales it. Custom painting scales itself (UiKit.Px).
         AutoScaleDimensions = new SizeF(96F, 96F);
@@ -108,6 +110,37 @@ sealed partial class MainForm : Form
 
         Shown += MainForm_Shown;
         FormClosing += MainForm_FormClosing;
+        SystemEvents.UserPreferenceChanged += SystemEvents_UserPreferenceChanged;
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Native.UseDarkTitleBar(this, Palette.Current.IsDark);
+    }
+
+    // Windows' light/dark app mode, accent and High Contrast changes all arrive here; recolour in place.
+    void SystemEvents_UserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category is not (UserPreferenceCategory.General or UserPreferenceCategory.Color or
+            UserPreferenceCategory.VisualStyle or UserPreferenceCategory.Accessibility)) return;
+        try
+        {
+            if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(ApplyTheme));
+        }
+        catch (InvalidOperationException) { /* closing */ }
+    }
+
+    void ApplyTheme()
+    {
+        if (IsDisposed || !Palette.Refresh()) return;
+        SuspendLayout();
+        Theming.Reapply(this);
+        StyleRevealLink();
+        Native.UseDarkTitleBar(this, Palette.Current.IsDark);
+        Native.UseExplorerTheme(_clipRows);
+        ResumeLayout(true);
+        Invalidate(true);
     }
 
     protected override void OnLoad(EventArgs e)
@@ -126,9 +159,11 @@ sealed partial class MainForm : Form
     {
         if (disposing)
         {
+            SystemEvents.UserPreferenceChanged -= SystemEvents_UserPreferenceChanged; // a static event: would keep the form alive
             _inboxTimer.Dispose();
             _copyTimer.Dispose();
-            _statusTimer.Dispose();
+            _inboxStatus.Dispose();
+            _clipStatus.Dispose();
             _clipTimer.Dispose();
             _clipTips.Dispose();
         }
@@ -142,24 +177,23 @@ sealed partial class MainForm : Form
         }
     }
 
-    static Label NewLabel(string text, Font font, Color color) => new()
+    static Label NewLabel(string text, Font font, Tone tone) => new Label
     {
         Text = text,
         Font = font,
-        ForeColor = color,
         AutoSize = true,
         UseMnemonic = false
-    };
+    }.Fore(tone);
 
     #region Layout
 
     Control BuildHeader()
     {
-        var title = NewLabel("Taildrop", UiFonts.Display, Palette.Ink);
+        var title = NewLabel("Taildrop", UiFonts.Display, Tone.Text);
         title.Dock = DockStyle.Left;
         title.TextAlign = ContentAlignment.MiddleLeft;
 
-        var subtitle = NewLabel("Your phone and this computer, privately over Tailscale", UiFonts.Small, Palette.Muted);
+        var subtitle = NewLabel("Your phone and this computer, privately over Tailscale", UiFonts.Small, Tone.Secondary);
         subtitle.AutoSize = false;
         subtitle.Dock = DockStyle.Fill;
         subtitle.TextAlign = ContentAlignment.BottomLeft;
@@ -175,7 +209,7 @@ sealed partial class MainForm : Form
     {
         var card = new CardPanel { Dock = DockStyle.Left, Width = 340, Padding = new Padding(18) };
 
-        var heading = NewLabel("Connect your phone", UiFonts.Heading, Palette.Ink);
+        var heading = NewLabel("Connect your phone", UiFonts.Heading, Tone.Text);
         heading.AutoSize = false;
         heading.Dock = DockStyle.Top;
         heading.Height = 28;
@@ -223,10 +257,10 @@ sealed partial class MainForm : Form
     {
         var pane = new Panel { Dock = DockStyle.Fill };
 
-        var title = NewLabel("Inbox", UiFonts.Heading, Palette.Ink);
+        var title = NewLabel("Inbox", UiFonts.Heading, Tone.Text);
         title.Dock = DockStyle.Left;
         title.TextAlign = ContentAlignment.MiddleLeft;
-        var hint = NewLabel("Double-click to open  ·  drag files out to Explorer", UiFonts.Small, Palette.Muted);
+        var hint = NewLabel("Double-click to open  ·  drag files out to Explorer", UiFonts.Small, Tone.Secondary);
         hint.AutoSize = false;
         hint.Dock = DockStyle.Fill;
         hint.TextAlign = ContentAlignment.MiddleRight;
@@ -261,9 +295,7 @@ sealed partial class MainForm : Form
         _revealLink.Font = UiFonts.Small;
         _revealLink.AutoSize = true;
         _revealLink.Margin = new Padding(6, 6, 0, 0);
-        _revealLink.LinkColor = Palette.Green;
-        _revealLink.ActiveLinkColor = Color.FromArgb(20, 80, 44);
-        _revealLink.VisitedLinkColor = Palette.Green;
+        StyleRevealLink();
         _revealLink.LinkBehavior = LinkBehavior.HoverUnderline;
         _revealLink.UseMnemonic = false;
         _revealLink.Visible = false;
@@ -272,7 +304,7 @@ sealed partial class MainForm : Form
         statusRow.Controls.Add(_resultLabel);
         statusRow.Controls.Add(_revealLink);
 
-        var footer = NewLabel("Closing Taildrop permanently deletes anything left here.", UiFonts.Caption, Palette.Muted);
+        var footer = NewLabel("Closing Taildrop permanently deletes anything left here.", UiFonts.Caption, Tone.Secondary);
         footer.AutoSize = false;
         footer.Dock = DockStyle.Bottom;
         footer.Height = 24;
@@ -292,6 +324,14 @@ sealed partial class MainForm : Form
         return pane;
     }
 
+    void StyleRevealLink()
+    {
+        var theme = Palette.Current;
+        _revealLink.LinkColor = theme.IsHighContrast ? SystemColors.HotTrack : theme.AccentText;
+        _revealLink.ActiveLinkColor = theme.IsHighContrast ? SystemColors.HotTrack : theme.AccentPressed;
+        _revealLink.VisitedLinkColor = _revealLink.LinkColor;
+    }
+
     void ConfigureList()
     {
         _fileList.View = View.Details;
@@ -300,8 +340,7 @@ sealed partial class MainForm : Form
         _fileList.HideSelection = false;
         _fileList.GridLines = false;
         _fileList.BorderStyle = BorderStyle.None;
-        _fileList.BackColor = Palette.Surface;
-        _fileList.ForeColor = Palette.Ink;
+        _fileList.Back(t => t.Surface).Fore(t => t.Text);
         _fileList.Font = UiFonts.Body;
         _fileList.HeaderStyle = ColumnHeaderStyle.Nonclickable;
         _fileList.OwnerDraw = true;
@@ -336,6 +375,7 @@ sealed partial class MainForm : Form
         _renameItem.Click += (_, _) => BeginRename();
         _removeItem.Click += (_, _) => RemoveSelected();
         _menu.Items.AddRange(new ToolStripItem[] { _openItem, _saveItem, _renameItem, new ToolStripSeparator(), _removeItem });
+        Theming.StyleMenu(_menu);
         _menu.Opening += (_, e) =>
         {
             if (_editing || _fileList.SelectedItems.Count == 0) { e.Cancel = true; return; }
@@ -377,7 +417,8 @@ sealed partial class MainForm : Form
         _cleanupStarted = true;
         e.Cancel = true;
         _inboxTimer.Stop();
-        _statusTimer.Stop();
+        _inboxStatus.Stop();
+        _clipStatus.Stop();
         _clipTimer.Stop();
         await StopTaildropAsync();
         RemoveTemporaryInbox();
@@ -486,15 +527,15 @@ sealed partial class MainForm : Form
     void SetStartingState()
     {
         _failed = false;
-        _statusDot.DotColor = Palette.Muted;
+        _statusDot.Tone = Tone.Secondary;
         _statusDot.Halo = false;
-        _statusLabel.Text = "Starting...";
-        _statusLabel.ForeColor = Palette.Muted;
+        _statusLabel.Text = "Starting…";
+        _statusLabel.Fore(Tone.Secondary);
         _captionLabel.Text = "";
-        SetQr(null, "Starting...");
+        SetQr(null, "Starting…");
         _messageLabel.Font = UiFonts.Body;
-        _messageLabel.Text = "Finding your Tailscale address...";
-        _messageLabel.ForeColor = Palette.Muted;
+        _messageLabel.Text = "Finding your Tailscale address…";
+        _messageLabel.Fore(Tone.Secondary);
         _copyTimer.Stop();
         _copyButton.Text = "Copy link";
         _copyButton.Enabled = false;
@@ -504,10 +545,10 @@ sealed partial class MainForm : Form
     void SetReadyState(string url)
     {
         _failed = false;
-        _statusDot.DotColor = Palette.Green;
+        _statusDot.Tone = Tone.Accent;
         _statusDot.Halo = true;
-        _statusLabel.Text = "Ready - keep this window open";
-        _statusLabel.ForeColor = Palette.Green;
+        _statusLabel.Text = "Ready — keep this window open";
+        _statusLabel.Fore(Tone.Accent);
         _captionLabel.Text = "Scan with your phone's camera";
         try
         {
@@ -519,7 +560,7 @@ sealed partial class MainForm : Form
         }
         _messageLabel.Font = UiFonts.BodyStrong;
         _messageLabel.Text = url;
-        _messageLabel.ForeColor = Palette.Ink;
+        _messageLabel.Fore(Tone.Text);
         _copyButton.Text = "Copy link";
         _copyButton.Enabled = true;
         _sendClipButton.Enabled = true;
@@ -528,15 +569,15 @@ sealed partial class MainForm : Form
     void SetErrorState(string message)
     {
         _failed = true;
-        _statusDot.DotColor = Palette.Red;
+        _statusDot.Tone = Tone.Danger;
         _statusDot.Halo = false;
         _statusLabel.Text = "Not running";
-        _statusLabel.ForeColor = Palette.Red;
+        _statusLabel.Fore(Tone.Danger);
         _captionLabel.Text = "";
         SetQr(null, "No QR code yet");
         _messageLabel.Font = UiFonts.Small;
         _messageLabel.Text = message;
-        _messageLabel.ForeColor = Palette.Red;
+        _messageLabel.Fore(Tone.Danger);
         _copyTimer.Stop();
         _copyButton.Text = "Try again";
         _copyButton.Enabled = true;
@@ -572,7 +613,7 @@ sealed partial class MainForm : Form
         try { Clipboard.SetText(_taildropUrl); }
         catch
         {
-            ShowStatus("Could not reach the clipboard. Please try again.", Palette.Red);
+            ShowStatus("Could not reach the clipboard. Please try again.", Tone.Danger);
             return;
         }
         _copyButton.Text = "Copied";
@@ -592,14 +633,16 @@ sealed partial class MainForm : Form
     #region Inline status
 
     /// <summary>One status line under the inbox actions: replaces modal "done" dialogs. With a path it adds a "Show in folder" link.</summary>
-    void ShowStatus(string text, Color color, string? revealPath = null)
+    void ShowStatus(string text, Tone tone, string? revealPath = null)
     {
-        _statusTimer.Stop();
-        _resultLabel.Text = revealPath is null ? text : text + "  ·"; // the link's left margin supplies the space after the dot
-        _resultLabel.ForeColor = color;
+        if (text.Length == 0)
+        {
+            _inboxStatus.Clear();
+            return;
+        }
+        _inboxStatus.Show(revealPath is null ? text : text + "  ·", tone); // the link's left margin supplies the space after the dot
         _revealPath = revealPath;
         _revealLink.Visible = revealPath is not null;
-        if (text.Length > 0) _statusTimer.Start();
     }
 
     void RevealInExplorer()
@@ -615,7 +658,7 @@ sealed partial class MainForm : Form
         }
         catch (Exception ex)
         {
-            ShowStatus($"Could not open File Explorer: {ex.Message}", Palette.Red);
+            ShowStatus($"Could not open File Explorer: {ex.Message}", Tone.Danger);
         }
     }
 

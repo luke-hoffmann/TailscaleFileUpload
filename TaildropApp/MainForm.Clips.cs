@@ -20,23 +20,23 @@ sealed partial class MainForm
     readonly Panel _clipGap = new() { Dock = DockStyle.Top, Height = 6 };
     readonly Panel _clipBottomGap = new() { Dock = DockStyle.Bottom, Height = 18 };
     readonly CardPanel _clipCard = new() { Dock = DockStyle.Fill, Padding = new Padding(6) };
-    readonly Panel _clipRows = new() { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Palette.Surface, Visible = false };
+    readonly Panel _clipRows = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Visible = false }.Back(t => t.Surface);
     readonly Label _clipEmpty = NewLabel(
         "Copy a link or some text on this PC, then click Send clipboard to phone (or press Ctrl+V here). Anything you send from your phone shows up here.",
-        UiFonts.Small, Palette.Muted);
-    readonly Label _clipHint = NewLabel(ClipHintDefault, UiFonts.Small, Palette.Muted);
+        UiFonts.Small, Tone.Secondary);
+    readonly Label _clipHint = NewLabel(ClipHintDefault, UiFonts.Small, Tone.Secondary);
+    readonly StatusLine _clipStatus;
     readonly RoundedButton _sendClipButton = new("Send clipboard to phone", ButtonKind.Secondary, 214);
     readonly ToolTip _clipTips = new() { InitialDelay = 400, AutoPopDelay = 20000 };
     readonly System.Windows.Forms.Timer _clipTimer = new() { Interval = 1000 };
 
     readonly Dictionary<string, long> _newClips = new(StringComparer.Ordinal); // clip id -> tint expiry (TickCount64)
     HashSet<string> _knownClips = new(StringComparer.Ordinal);
-    long _clipNoteUntil;
     int _clipTicks;
 
     Control BuildClipboardSection()
     {
-        var title = NewLabel("Clipboard", UiFonts.Heading, Palette.Ink);
+        var title = NewLabel("Clipboard", UiFonts.Heading, Tone.Text);
         title.Dock = DockStyle.Left;
         title.TextAlign = ContentAlignment.MiddleLeft;
 
@@ -61,7 +61,8 @@ sealed partial class MainForm
         _clipEmpty.Dock = DockStyle.Fill;
         _clipEmpty.TextAlign = ContentAlignment.MiddleCenter;
         _clipEmpty.Padding = new Padding(16, 0, 16, 0);
-        _clipEmpty.BackColor = Palette.Surface;
+        _clipEmpty.Back(t => t.Surface);
+        _clipRows.HandleCreated += (_, _) => Native.UseExplorerTheme(_clipRows); // dark scroll bar in the dark theme
         _clipCard.Controls.Add(_clipRows);
         _clipCard.Controls.Add(_clipEmpty);
 
@@ -93,7 +94,7 @@ sealed partial class MainForm
     {
         if (_server is null)
         {
-            ShowClipNote("Taildrop isn't running yet.", Palette.Red);
+            ShowClipNote("Taildrop isn't running yet.", Tone.Danger);
             return;
         }
 
@@ -106,29 +107,29 @@ sealed partial class MainForm
         }
         catch
         {
-            ShowClipNote("Couldn't read the clipboard. Try again.", Palette.Red);
+            ShowClipNote("Couldn't read the clipboard. Try again.", Tone.Danger);
             return;
         }
 
         if (string.IsNullOrWhiteSpace(text))
         {
-            ShowClipNote(hasFiles ? "Only text and links can be sent." : "Nothing to send. Copy some text first.", Palette.Red);
+            ShowClipNote(hasFiles ? "Only text and links can be sent." : "Nothing to send. Copy some text first.", Tone.Danger);
             return;
         }
         if (_server.Clips.Any(clip => clip.From == "computer" && clip.Text == text))
         {
-            ShowClipNote("Already waiting on your phone.", Palette.Muted);
+            ShowClipNote("Already waiting on your phone.", Tone.Secondary);
             return;
         }
 
         try
         {
             _server.SendClipToPhone(text);
-            ShowClipNote(TaildropServer.AsLink(text) is null ? "Sent to your phone." : "Link sent to your phone.", Palette.Green);
+            ShowClipNote(TaildropServer.AsLink(text) is null ? "Sent to your phone." : "Link sent to your phone.", Tone.Accent);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            ShowClipNote(ex.Message, Palette.Red);
+            ShowClipNote(ex.Message, Tone.Danger);
         }
     }
 
@@ -140,11 +141,11 @@ sealed partial class MainForm
         }
         catch
         {
-            ShowClipNote("Couldn't reach the clipboard. Try again.", Palette.Red);
+            ShowClipNote("Couldn't reach the clipboard. Try again.", Tone.Danger);
             return;
         }
         _server?.FinishClip(clip.Id, "copied");
-        ShowClipNote(clip.Url is null ? "Copied. Paste with Ctrl+V." : "Link copied. Paste with Ctrl+V.", Palette.Green);
+        ShowClipNote(clip.Url is null ? "Copied. Paste with Ctrl+V." : "Link copied. Paste with Ctrl+V.", Tone.Accent);
     }
 
     void OpenClip(Clip clip)
@@ -158,17 +159,17 @@ sealed partial class MainForm
         }
         catch (Exception ex)
         {
-            ShowClipNote($"Couldn't open the link. {ex.Message}", Palette.Red);
+            ShowClipNote($"Couldn't open the link. {ex.Message}", Tone.Danger);
             return;
         }
         _server?.FinishClip(clip.Id, "opened");
-        ShowClipNote("Opened in your browser.", Palette.Green);
+        ShowClipNote("Opened in your browser.", Tone.Accent);
     }
 
     void DismissClip(Clip clip)
     {
         _server?.FinishClip(clip.Id, "dismissed");
-        ShowClipNote(clip.From == "computer" ? "Cancelled." : "Dismissed.", Palette.Muted);
+        ShowClipNote(clip.From == "computer" ? "Cancelled." : "Dismissed.", Tone.Secondary);
     }
 
     #endregion
@@ -211,7 +212,7 @@ sealed partial class MainForm
                 "copied" => "Your phone copied it.",
                 "opened" => "Your phone opened the link.",
                 _ => "Dismissed on your phone."
-            }, ended.How == "dismissed" ? Palette.Muted : Palette.Green);
+            }, ended.How == "dismissed" ? Tone.Secondary : Tone.Accent);
         }
         _knownClips = current;
         foreach (var stale in _newClips.Keys.Where(id => !current.Contains(id)).ToList()) _newClips.Remove(stale);
@@ -319,22 +320,12 @@ sealed partial class MainForm
         return Math.Clamp(room / this.Px(ClipRowHeight), 1, MaxClipRowsShown);
     }
 
-    void ShowClipNote(string text, Color color)
-    {
-        _clipHint.Text = text;
-        _clipHint.ForeColor = color;
-        _clipNoteUntil = Environment.TickCount64 + ClipNoteMs;
-    }
+    /// <summary>A short note in the Clipboard heading; it goes back to the one-time hint after a few seconds.</summary>
+    void ShowClipNote(string text, Tone tone) => _clipStatus.Show(text, tone);
 
     void ClipTimer_Tick()
     {
         var now = Environment.TickCount64;
-        if (_clipNoteUntil != 0 && _clipNoteUntil <= now)
-        {
-            _clipNoteUntil = 0;
-            _clipHint.Text = ClipHintDefault;
-            _clipHint.ForeColor = Palette.Muted;
-        }
 
         // Fade the "new" tint and keep "2 min ago" current, in place (a rebuild would steal keyboard focus).
         var refreshTimes = ++_clipTicks % 30 == 0;

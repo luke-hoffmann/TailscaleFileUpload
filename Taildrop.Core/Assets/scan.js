@@ -155,12 +155,19 @@ function setStatus(text, kind = '') {
   resultStatus.className = `status-line ${kind}`.trim();
 }
 
+/** Ticks one look. Only the ticked one is a tab stop; arrow keys move between them (a radio group). */
 function markFilter(filter) {
-  for (const button of filterButtons) button.setAttribute('aria-checked', String(button.dataset.filter === filter));
+  for (const button of filterButtons) {
+    const on = button.dataset.filter === filter;
+    button.setAttribute('aria-checked', String(on));
+    button.tabIndex = on ? 0 : -1;
+  }
 }
 
 function setControlsEnabled(enabled) {
-  for (const control of [...filterButtons, $('#adjust'), $('#rotate'), $('#nextPage'), $('#retake'), $('#done')]) control.disabled = !enabled;
+  for (const control of [$('#adjust'), $('#rotate'), $('#nextPage'), $('#retake'), $('#done')]) control.disabled = !enabled;
+  // aria-disabled rather than disabled, so a look chosen with the arrow keys keeps focus while it renders
+  for (const button of filterButtons) button.setAttribute('aria-disabled', String(!enabled));
 }
 
 /** Asks the PC to re-render the scan with a change, and refreshes the preview. Returns true on success. */
@@ -191,10 +198,26 @@ async function applyChange(update) {
 for (const button of filterButtons) {
   button.addEventListener('click', async () => {
     const filter = button.dataset.filter;
-    if (!current || filter === current.scan.filter) return;
+    if (!current || current.busy || filter === current.scan.filter) return;
     if (await applyChange({ filter })) rememberFilter(filter);
   });
 }
+
+const ARROW_STEPS = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
+document.querySelector('.segmented').addEventListener('keydown', event => {
+  const at = filterButtons.indexOf(document.activeElement);
+  if (at < 0) return;
+  const count = filterButtons.length;
+  let next;
+  if (event.key in ARROW_STEPS) next = (at + ARROW_STEPS[event.key] + count) % count;
+  else if (event.key === 'Home') next = 0;
+  else if (event.key === 'End') next = count - 1;
+  else return;
+  event.preventDefault();
+  if (current?.busy) return;
+  filterButtons[next].focus();
+  filterButtons[next].click();
+});
 
 $('#rotate').addEventListener('click', () => applyChange({ rotate: (current.scan.rotate + 90) % 360 }));
 $('#adjust').addEventListener('click', () => openAdjust());

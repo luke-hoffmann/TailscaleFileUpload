@@ -114,6 +114,16 @@ used nor needed.
 - Spawns a small watcher (the same exe in a hidden mode) that deletes the temporary inbox if the app is closed,
   force-killed or crashes.
 
+## Look and feel
+
+- Both screens follow the system's light or dark setting. The desktop window also follows Windows High Contrast and
+  switches the moment you change it.
+- Text meets WCAG AA contrast (4.5:1), control edges 3:1. Phone buttons are at least 44pt and text follows the
+  phone's text size; the scan look picker works with arrow keys and screen readers announce new clips.
+- Colours, type sizes and corner radii are design tokens: the CSS variables at the top of
+  `Taildrop.Core/Assets/styles.css`, and `TaildropApp/Theme.cs` for the desktop. Both use the same names
+  (accent, accent soft, secondary text, danger) and the same green and red.
+
 ## Project layout
 
 | Folder | What it is |
