@@ -27,6 +27,11 @@
     </div>
 
     <main>
+      <section id="incoming" class="incoming" aria-labelledby="incoming-title" hidden>
+        <div class="section-head"><h2 id="incoming-title">From Your PC</h2><span id="incomingCount"></span></div>
+        <div id="incomingList" class="clip-cards"></div>
+      </section>
+
       <section class="actions" aria-label="Send to your PC">
         <button id="scan" class="action primary" type="button">
           <span class="action-icon" aria-hidden="true">
@@ -41,6 +46,19 @@
           <span class="action-text"><strong>Send Photos or Files</strong><small>Pick from your photo library or Files</small></span>
         </button>
         <button id="library" class="text-button" type="button">Scan a photo from your library instead</button>
+      </section>
+
+      <section class="clipboard" aria-labelledby="clipboard-title">
+        <div class="section-head"><h2 id="clipboard-title">Text &amp; Links</h2></div>
+        <form id="composer" class="composer" autocomplete="off">
+          <label for="clipText" class="visually-hidden">Text or link to send to your PC</label>
+          <textarea id="clipText" rows="1" placeholder="Paste a link or text" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="enter"></textarea>
+          <button id="clipPaste" class="composer-paste" type="button" hidden>Paste</button>
+          <button id="clipSend" class="composer-send" type="submit" disabled>Send</button>
+        </form>
+        <p id="composerNote" class="composer-note" role="status"></p>
+        <ul id="outgoing" class="list" aria-label="Waiting on your PC" hidden></ul>
+        <p class="footnote clip-tip">From your PC: click <strong>Send clipboard to phone</strong> and it shows up at the top of this page.</p>
       </section>
 
       <section id="transfers" class="transfers" aria-labelledby="transfers-title" hidden>

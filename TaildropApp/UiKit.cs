@@ -612,3 +612,114 @@ sealed class InboxListView : ListView
 
     public void SelectLabelEditorPrefix(int length) => Native.SelectInLabelEditor(Handle, length);
 }
+
+/// <summary>
+/// One clip in the Clipboard card: a LINK/TEXT tile (like the inbox's file-type tiles), a one-line preview with a
+/// muted line under it, and its buttons on the right. A highlighted row sits on a pale-green plate, like a newly
+/// arrived file; other rows get a hairline under them. Lays its children out itself, in device pixels.
+/// </summary>
+sealed class ClipRow : Panel
+{
+    readonly List<(RoundedButton Button, int Width)> _buttons = new();
+    bool _highlight;
+
+    public ClipRow(string tileText)
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        TileText = tileText;
+        BackColor = Palette.Surface;
+        Preview = new Label { AutoSize = false, AutoEllipsis = true, UseMnemonic = false, Font = UiFonts.Body, ForeColor = Palette.Ink, TextAlign = ContentAlignment.MiddleLeft };
+        Meta = new Label { AutoSize = false, AutoEllipsis = true, UseMnemonic = false, Font = UiFonts.Small, ForeColor = Palette.Muted, TextAlign = ContentAlignment.TopLeft };
+        Controls.Add(Preview);
+        Controls.Add(Meta);
+        foreach (var label in new Control[] { this, Preview, Meta }) label.DoubleClick += (_, _) => DefaultAction?.Invoke();
+    }
+
+    public string TileText { get; }
+    public Label Preview { get; }
+    public Label Meta { get; }
+
+    /// <summary>What a double-click on the row does (Copy, for something from the phone).</summary>
+    public Action? DefaultAction { get; set; }
+
+    /// <summary>Hairline under the row (off for the last one).</summary>
+    public bool Separator { get; set; } = true;
+
+    public bool Highlight
+    {
+        get => _highlight;
+        set
+        {
+            if (_highlight == value) return;
+            _highlight = value;
+            BackColor = value ? Palette.GreenPale : Palette.Surface; // the labels and buttons take their colour from this
+            Invalidate(true);
+        }
+    }
+
+    /// <summary>Adds a button; buttons line up left to right in the order added, against the right edge.</summary>
+    public RoundedButton AddButton(string text, ButtonKind kind, int logicalWidth, Action onClick)
+    {
+        var button = new RoundedButton(text, kind, logicalWidth) { AccessibleDescription = Preview.Text };
+        button.Click += (_, _) => onClick();
+        _buttons.Add((button, logicalWidth));
+        Controls.Add(button);
+        PerformLayout();
+        return button;
+    }
+
+    protected override void OnLayout(LayoutEventArgs levent)
+    {
+        base.OnLayout(levent);
+        var height = ClientSize.Height;
+        var right = ClientSize.Width - this.Px(4);
+        var buttonHeight = Math.Min(height, this.Px(40));
+        var buttonTop = (height - buttonHeight) / 2;
+        for (var i = _buttons.Count - 1; i >= 0; i--)
+        {
+            var width = this.Px(_buttons[i].Width);
+            right -= width;
+            _buttons[i].Button.Bounds = new Rectangle(right, buttonTop, width, buttonHeight);
+        }
+
+        var textLeft = this.Px(4 + 10 + 32 + 10);
+        var textWidth = Math.Max(0, right - this.Px(8) - textLeft);
+        var previewHeight = this.Px(22);
+        var metaHeight = this.Px(18);
+        var textTop = (height - previewHeight - metaHeight) / 2;
+        Preview.Bounds = new Rectangle(textLeft, textTop, textWidth, previewHeight);
+        Meta.Bounds = new Rectangle(textLeft, textTop + previewHeight, textWidth, metaHeight);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        var backdrop = UiKit.BackdropOf(this);
+        g.Clear(backdrop);
+        var plate = Rectangle.Inflate(ClientRectangle, -this.Px(4), -this.Px(2));
+
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (_highlight)
+        {
+            using var path = UiKit.RoundedRect(plate, this.Px(8));
+            using var brush = new SolidBrush(Palette.GreenPale);
+            g.FillPath(brush, path);
+        }
+
+        var tile = new Rectangle(plate.Left + this.Px(10), (Height - this.Px(24)) / 2, this.Px(32), this.Px(24));
+        using (var path = UiKit.RoundedRect(tile, this.Px(6)))
+        using (var brush = new SolidBrush(_highlight ? Color.White : Palette.GreenPale))
+        {
+            g.FillPath(brush, path);
+        }
+        g.SmoothingMode = SmoothingMode.Default;
+        TextRenderer.DrawText(g, TileText, UiFonts.Tile, tile, Palette.Green,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+
+        if (Separator && !_highlight)
+        {
+            using var line = new Pen(Color.FromArgb(236, 239, 233));
+            g.DrawLine(line, plate.Left + this.Px(10), Height - 1, plate.Right - this.Px(10), Height - 1);
+        }
+    }
+}

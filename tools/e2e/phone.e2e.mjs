@@ -29,8 +29,30 @@ const sizeOf = name => fs.statSync(path.join(INBOX, name)).size;
 
 // ---------- server ----------
 
-const host = spawn('dotnet', [path.join(root, 'tools/DevHost/bin/Debug/net8.0/DevHost.dll'), '--port', String(PORT), '--inbox', INBOX], { stdio: ['ignore', 'pipe', 'pipe'] });
+const host = spawn('dotnet', [path.join(root, 'tools/DevHost/bin/Debug/net8.0/DevHost.dll'), '--port', String(PORT), '--inbox', INBOX], { stdio: ['pipe', 'pipe', 'pipe'] });
 host.stderr.on('data', data => process.stderr.write(`[server] ${data}`));
+
+// The DevHost stands in for the desktop window's Clipboard card: "send <text>", "copy", "dismiss", "list".
+const pcLines = [];
+let pcBuffer = '';
+host.stdout.on('data', data => {
+  pcBuffer += data;
+  const lines = pcBuffer.split('\n');
+  pcBuffer = lines.pop();
+  pcLines.push(...lines.filter(line => line.startsWith('clip')));
+});
+async function pc(command) {
+  const start = pcLines.length;
+  host.stdin.write(`${command}\n`);
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const answer = pcLines.slice(start);
+    if (answer.some(line => /^clip (end|sent|copied|dismissed|none|error)/.test(line))) return answer;
+    if (Date.now() > deadline) throw new Error(`DevHost did not answer "${command}"`);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
+const clipsOnPc = async () => (await (await fetch(`http://127.0.0.1:${PORT}/api/clips`)).json());
 await new Promise((resolve, reject) => {
   host.stdout.on('data', data => { if (String(data).includes('dev host')) resolve(); });
   host.on('exit', code => reject(new Error(`DevHost exited early (${code})`)));
@@ -56,7 +78,7 @@ async function step(name, fn) {
 
 const phone = { ...devices['iPhone 14'] };
 delete phone.defaultBrowserType;
-const browser = await chromium.launch({ args: ['--no-sandbox'] });
+const browser = await chromium.launch({ args: ['--no-sandbox'], executablePath: process.env.CHROMIUM || undefined }); // CHROMIUM: use an installed browser
 let currentPage;
 
 async function newPage(colorScheme = 'light') {
@@ -146,6 +168,115 @@ await step('same file twice never overwrites', async () => {
   await page.setInputFiles('#files', [sample('notes.txt')]);
   await waitForSent(page, 4);
   assert.ok(inbox().includes('notes (1).txt'));
+});
+
+console.log('\nText & links (one-time clipboard)');
+await step('PC → phone: a link shows up by itself; Copy puts it on the clipboard and it disappears everywhere', async () => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  assert.ok(await page.locator('#incoming').isHidden(), 'nothing from the PC yet');
+  const url = 'https://www.example.com/recipes/sourdough?servings=2';
+  await pc(`send ${url}`);
+  await page.waitForSelector('.clip-card'); // arrives over the long poll, no refresh or tap needed
+  assert.equal(await page.locator('#incoming-title').innerText(), 'From Your PC');
+  const card = page.locator('.clip-card');
+  assert.equal(await card.locator('.clip-kind').innerText(), 'LINK');
+  assert.equal(await card.locator('.clip-text').innerText(), url);
+  const open = card.locator('a.clip-open');
+  assert.equal(await open.getAttribute('href'), url);
+  assert.equal(await open.getAttribute('target'), '_blank');
+  assert.match(await open.getAttribute('rel'), /noopener/);
+  await shot(page, '02b-clip-from-pc');
+  await card.locator('.clip-copy').click();
+  await page.waitForSelector('.clip-copy.done');
+  assert.match(await page.locator('.clip-copy').innerText(), /Copied/);
+  await page.waitForSelector('#incoming', { state: 'hidden' });
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), url);
+  const state = await clipsOnPc();
+  assert.deepEqual(state.clips, []);
+  assert.deepEqual(state.done.at(-1), { id: state.done.at(-1).id, from: 'computer', how: 'copied', by: 'phone' });
+});
+
+await step('Copy also works over plain http, where the Clipboard API is missing (how the phone reaches the PC)', async () => {
+  const context = await browser.newContext({ ...phone, baseURL: BASE });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await context.addInitScript(() => Object.defineProperty(window, 'isSecureContext', { get: () => false }));
+  const plain = await context.newPage();
+  currentPage = plain;
+  await plain.goto('/');
+  assert.ok(await plain.locator('#clipPaste').isHidden(), 'no Paste button without clipboard access; the field’s own Paste menu does it');
+  await pc('send Wi-Fi: Lakeside-5G\\npassword: correct-horse-battery-staple');
+  await plain.waitForSelector('.clip-card');
+  assert.equal(await plain.locator('.clip-kind').innerText(), 'TEXT');
+  assert.equal(await plain.locator('.clip-open').count(), 0, 'plain text has no Open');
+  await plain.locator('.clip-copy').click();
+  await plain.waitForSelector('#incoming', { state: 'hidden' });
+  assert.equal(await plain.evaluate(() => navigator.clipboard.readText()), 'Wi-Fi: Lakeside-5G\npassword: correct-horse-battery-staple');
+  await context.close();
+  currentPage = page;
+});
+
+await step('phone → PC: paste and Send; it waits until the PC copies it, says so, then goes away', async () => {
+  assert.ok(await page.locator('#clipSend').isDisabled(), 'nothing to send yet');
+  const text = 'Meet at 7 — https://maps.example.com/place/123';
+  await page.fill('#clipText', text);
+  assert.ok(await page.locator('#clipSend').isEnabled());
+  await page.click('#clipSend');
+  await page.waitForSelector('#outgoing .clip-row');
+  assert.equal(await page.inputValue('#clipText'), '');
+  assert.equal(await page.locator('#outgoing .status').innerText(), 'Waiting for your PC…');
+  assert.ok((await pc('list')).some(line => line.startsWith('clip phone') && line.endsWith(text)));
+  await shot(page, '02c-clip-to-pc-waiting');
+  const copied = await pc('copy');
+  assert.ok(copied[0].endsWith(text));
+  await page.waitForFunction(() => document.querySelector('#outgoing .status')?.textContent === 'Copied on your PC');
+  await shot(page, '02d-clip-copied-on-pc');
+  await page.waitForSelector('#outgoing', { state: 'hidden', timeout: 6000 });
+});
+
+await step('dismiss (from the PC) and cancel (from the phone) take a clip away on both sides', async () => {
+  await pc('send something I changed my mind about');
+  await page.waitForSelector('.clip-card');
+  await page.click('.clip-dismiss');
+  await page.waitForSelector('#incoming', { state: 'hidden' });
+  assert.deepEqual((await clipsOnPc()).clips, []);
+
+  await page.fill('#clipText', 'oops, wrong thing');
+  await page.click('#clipSend');
+  await page.waitForSelector('#outgoing .clip-row');
+  await page.click('#outgoing .row-btn');
+  await page.waitForSelector('#outgoing', { state: 'hidden' });
+  assert.deepEqual((await clipsOnPc()).clips, []);
+
+  // and if the PC dismisses something the phone sent, the phone says so
+  await page.fill('#clipText', 'not needed');
+  await page.click('#clipSend');
+  await page.waitForSelector('#outgoing .clip-row');
+  await pc('dismiss');
+  await page.waitForFunction(() => document.querySelector('#outgoing .status')?.textContent === 'Dismissed on your PC');
+  await page.waitForSelector('#outgoing', { state: 'hidden', timeout: 6000 });
+});
+
+await step('long text shows its first lines with Show all; everything is still a 44pt target and fits the screen', async () => {
+  const lines = Array.from({ length: 14 }, (_, i) => `Line ${i + 1} of a longer note that was copied on the PC`).join('\\n');
+  await pc(`send ${lines}`);
+  await pc('send https://example.org/a-second-thing');
+  await page.waitForFunction(() => document.querySelectorAll('.clip-card').length === 2);
+  assert.equal(await page.locator('#incomingCount').innerText(), '2 waiting');
+  const long = page.locator('.clip-card').nth(1);
+  assert.ok(await long.locator('.clip-more').isVisible());
+  await shot(page, '02e-clips-two-waiting');
+  const small = await page.$$eval('#incoming button, #incoming a, #composer button', elements => elements
+    .filter(element => element.offsetParent !== null)
+    .map(element => ({ text: element.textContent.trim().slice(0, 20) || element.getAttribute('aria-label'), h: element.getBoundingClientRect().height, w: element.getBoundingClientRect().width }))
+    .filter(element => element.h < 44 || element.w < 44));
+  assert.deepEqual(small, []);
+  assert.deepEqual(await overflowing(page), []);
+  await long.locator('.clip-more').click();
+  assert.ok(!(await long.locator('.clip-text').getAttribute('class')).includes('clamped'));
+  await long.locator('.clip-copy').click();
+  await page.locator('.clip-card').first().locator('.clip-dismiss').click();
+  await page.waitForSelector('#incoming', { state: 'hidden' });
+  assert.equal((await page.evaluate(() => navigator.clipboard.readText())).split('\n').length, 14);
 });
 
 console.log('\nScan Document');
@@ -317,6 +448,15 @@ console.log('\nAppearance');
 await step('dark mode and very large text still fit', async () => {
   const dark = await newPage('dark');
   await shot(dark, '12-home-dark');
+  await pc('send https://www.example.com/recipes/sourdough?servings=2');
+  await dark.waitForSelector('.clip-card');
+  await dark.fill('#clipText', 'Sent from the phone');
+  await dark.click('#clipSend');
+  await dark.waitForSelector('#outgoing .clip-row');
+  await shot(dark, '12b-clips-dark');
+  await dark.click('.clip-dismiss');
+  await dark.click('#outgoing .row-btn');
+  await dark.waitForSelector('#incoming', { state: 'hidden' });
   await dark.setInputFiles('#camera', sample('a4-tilted.jpg'));
   await dark.waitForSelector('#view-result:not([hidden])', { timeout: 30000 });
   await dark.waitForFunction(() => document.querySelector('#resultImage').naturalWidth > 0);

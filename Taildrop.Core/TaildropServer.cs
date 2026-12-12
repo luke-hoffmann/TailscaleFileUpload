@@ -54,6 +54,7 @@ public sealed partial class TaildropServer : IAsyncDisposable
 
         _app = builder.Build();
         _app.Use(HandleRequestAsync);
+        if (_stopping.IsCancellationRequested) _stopping = new CancellationTokenSource();
 
         await _app.StartAsync();
     }
@@ -61,6 +62,7 @@ public sealed partial class TaildropServer : IAsyncDisposable
     public async Task StopAsync()
     {
         if (_app is null) return;
+        _stopping.Cancel(); // waiting clip requests answer now instead of holding up the shutdown
         await _app.StopAsync();
         await _app.DisposeAsync();
         _app = null;
@@ -96,6 +98,11 @@ public sealed partial class TaildropServer : IAsyncDisposable
             if (req.Path.StartsWithSegments("/api/scan", out var scanRest))
             {
                 await ScanAsync(context, scanRest.Value ?? "");
+                return;
+            }
+            if (req.Path.StartsWithSegments("/api/clips", out var clipsRest))
+            {
+                await ClipsAsync(context, clipsRest.Value ?? "");
                 return;
             }
             if (req.Path.StartsWithSegments("/api"))

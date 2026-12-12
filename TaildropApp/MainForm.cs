@@ -116,7 +116,7 @@ sealed partial class MainForm : Form
         var area = Screen.FromPoint(MousePosition).WorkingArea;
         MinimumSize = new Size(Math.Min(this.Px(800), area.Width), Math.Min(this.Px(560), area.Height));
         var width = Math.Min(this.Px(980), area.Width - this.Px(32));
-        var height = Math.Min(this.Px(640), area.Height - this.Px(32));
+        var height = Math.Min(this.Px(720), area.Height - this.Px(32));
         Size = new Size(Math.Max(width, MinimumSize.Width), Math.Max(height, MinimumSize.Height));
         CenterToScreen();
         base.OnLoad(e);
@@ -129,6 +129,8 @@ sealed partial class MainForm : Form
             _inboxTimer.Dispose();
             _copyTimer.Dispose();
             _statusTimer.Dispose();
+            _clipTimer.Dispose();
+            _clipTips.Dispose();
         }
         base.Dispose(disposing); // disposes the child controls first, so nothing still points at the items below
         if (disposing)
@@ -157,7 +159,7 @@ sealed partial class MainForm : Form
         title.Dock = DockStyle.Left;
         title.TextAlign = ContentAlignment.MiddleLeft;
 
-        var subtitle = NewLabel("Phone to this computer, privately over Tailscale", UiFonts.Small, Palette.Muted);
+        var subtitle = NewLabel("Your phone and this computer, privately over Tailscale", UiFonts.Small, Palette.Muted);
         subtitle.AutoSize = false;
         subtitle.Dock = DockStyle.Fill;
         subtitle.TextAlign = ContentAlignment.BottomLeft;
@@ -283,6 +285,8 @@ sealed partial class MainForm : Form
         pane.Controls.Add(statusRow);
         pane.Controls.Add(footer);
         pane.Controls.Add(headingRow);
+        pane.Controls.Add(BuildClipboardSection()); // added last, so it sits above the inbox
+        pane.Resize += (_, _) => LayoutClipboard();
 
         BuildMenu();
         return pane;
@@ -374,6 +378,7 @@ sealed partial class MainForm : Form
         e.Cancel = true;
         _inboxTimer.Stop();
         _statusTimer.Stop();
+        _clipTimer.Stop();
         await StopTaildropAsync();
         RemoveTemporaryInbox();
         Close();
@@ -434,6 +439,7 @@ sealed partial class MainForm : Form
             try
             {
                 _server = new TaildropServer(_inboxPath!);
+                _server.ClipsChanged += Server_ClipsChanged;
                 await _server.StartAsync(IPAddress.Parse(tailscaleIp), Port);
                 if (_cleanupProcess is null) StartCleanupWatcher(Environment.ProcessId);
             }
@@ -458,8 +464,10 @@ sealed partial class MainForm : Form
     {
         if (_server is not null)
         {
+            _server.ClipsChanged -= Server_ClipsChanged;
             try { await _server.StopAsync(); } catch { /* best effort */ }
             _server = null;
+            RefreshClips(); // clips lived in the receiver's memory; they are gone with it
         }
         _taildropUrl = null;
         if (_inboxPath is not null && Directory.Exists(_inboxPath))
@@ -490,6 +498,7 @@ sealed partial class MainForm : Form
         _copyTimer.Stop();
         _copyButton.Text = "Copy link";
         _copyButton.Enabled = false;
+        _sendClipButton.Enabled = false;
     }
 
     void SetReadyState(string url)
@@ -513,6 +522,7 @@ sealed partial class MainForm : Form
         _messageLabel.ForeColor = Palette.Ink;
         _copyButton.Text = "Copy link";
         _copyButton.Enabled = true;
+        _sendClipButton.Enabled = true;
     }
 
     void SetErrorState(string message)
@@ -530,6 +540,7 @@ sealed partial class MainForm : Form
         _copyTimer.Stop();
         _copyButton.Text = "Try again";
         _copyButton.Enabled = true;
+        _sendClipButton.Enabled = false;
     }
 
     void SetQr(Bitmap? bitmap, string placeholder)

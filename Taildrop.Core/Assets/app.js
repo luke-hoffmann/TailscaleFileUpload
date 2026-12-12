@@ -1,8 +1,9 @@
-// Home screen: the two ways to send things to the PC. Everything else lives in transfers.js (queue, list,
-// connection) and scan.js (the scanner).
+// Home screen: the ways to send things to the PC. Everything else lives in transfers.js (queue, list,
+// connection), scan.js (the scanner) and clips.js (text and links, both ways).
 
 import { connection, onConnectionChange, sendFiles } from './transfers.js';
 import { takePhoto } from './scan.js';
+import './clips.js';
 
 const $ = selector => document.querySelector(selector);
 const scan = $('#scan');
