@@ -286,23 +286,162 @@ await step('long text shows its first lines with Show all; everything is still a
 });
 
 console.log('\nFiles from the PC');
-await step('nothing from the PC means nothing extra on the phone; a photo is for copying: touch and hold, then Done', async () => {
+
+/**
+ * A phone browser on a secure page, with a share sheet: navigator.share is a stand-in that records what it was handed
+ * (headless Chromium has none). window.shareAnswer = 'AbortError' or 'NotAllowedError' makes the next share fail so.
+ */
+async function sharingPhone() {
+  const context = await browser.newContext({ ...phone, baseURL: BASE });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await context.addInitScript(() => {
+    window.shared = [];
+    window.shareAnswer = null;
+    navigator.canShare = data => Array.isArray(data?.files) && data.files.length > 0;
+    navigator.share = async data => {
+      const answer = window.shareAnswer;
+      window.shareAnswer = null;
+      if (answer) throw new DOMException('The share sheet stand-in said no', answer);
+      window.shared.push({ names: data.files.map(file => file.name), type: data.files[0].type, size: data.files[0].size, others: Object.keys(data).filter(key => key !== 'files') });
+    };
+  });
+  const sharer = await context.newPage();
+  sharer.problems = [];
+  sharer.on('console', message => { if (['error', 'warning'].includes(message.type())) sharer.problems.push(`${message.type()}: ${message.text()}`); });
+  sharer.on('pageerror', error => sharer.problems.push(`pageerror: ${error.message}`));
+  await sharer.goto('/');
+  await sharer.waitForSelector('#connection[data-state="online"]');
+  currentPage = sharer;
+  return sharer;
+}
+
+/** The main test page shows the same files; let it finish loading a photo before another page uses it up. */
+const mainPageHasPhoto = () => page.waitForFunction(() => document.querySelector('.file-preview')?.naturalWidth > 0);
+
+let sharer;
+await step('nothing from the PC means nothing extra on the phone; a photo has Copy and Share, nothing to download', async () => {
   assert.ok(await page.locator('#incoming').isHidden(), 'no From Your PC section until the PC sends something');
+  sharer = await sharingPhone();
   const photo = sample('white-desk.jpg');
   await pc(`file ${photo}`);
-  const card = page.locator('.file-card');
+  const card = sharer.locator('.file-card');
   await card.waitFor();
   assert.equal(await card.locator('.clip-kind').innerText(), 'PHOTO');
   assert.equal(await card.locator('.file-name').innerText(), 'white-desk.jpg');
-  await page.waitForFunction(() => document.querySelector('.file-preview')?.naturalWidth > 0);
-  assert.match(await card.locator('.photo-how').innerText(), /Touch and hold the photo, then tap Copy/);
+  await sharer.waitForFunction(() => document.querySelector('.file-preview')?.naturalWidth > 0);
+  assert.match(await card.locator('.file-preview').getAttribute('src'), /^blob:/, 'one fetch serves the preview, Copy and Share');
+  assert.deepEqual(await card.locator('.clip-actions .btn').allInnerTexts(), ['Copy', 'Share']);
+  assert.equal(await card.locator('.file-save').count(), 0, 'nothing to download');
+  assert.equal(await card.locator('.photo-how').count(), 0, 'no touch-and-hold instructions needed');
+  assert.ok(await card.locator('.clip-dismiss').isVisible());
+  await sharer.waitForFunction(() => document.querySelector('#clipAnnounce').textContent === 'New photo from your PC');
+  assert.deepEqual(await overflowing(sharer), []);
+  await shot(sharer, '02f-photo-from-pc');
+  assert.equal((await clipsOnPc()).files.length, 1, 'fetching it for Copy and Share does not use it up');
+});
+
+await step('Copy puts the photo itself on the clipboard, then it goes away on both sides', async () => {
+  await mainPageHasPhoto();
+  const card = sharer.locator('.file-card');
+  const original = await sharer.evaluate(() => { const image = document.querySelector('.file-preview'); return { width: image.naturalWidth, height: image.naturalHeight }; });
+  await card.locator('.file-copy').click();
+  await sharer.waitForSelector('.file-copy.done');
+  assert.match(await card.locator('.file-copy').innerText(), /Copied/);
+  await sharer.waitForSelector('#incoming', { state: 'hidden' });
+  const copied = await sharer.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    const bitmap = await createImageBitmap(await item.getType('image/png'));
+    return { types: item.types, width: bitmap.width, height: bitmap.height };
+  });
+  assert.deepEqual(copied, { types: ['image/png'], ...original }, 'the whole photo, full size');
+  const state = await clipsOnPc();
+  assert.deepEqual(state.files, []);
+  assert.deepEqual([state.done.at(-1).how, state.done.at(-1).by], ['copied', 'phone']);
+  await page.waitForSelector('#incoming', { state: 'hidden' });
+});
+
+await step('Share hands the real file to the share sheet; closing the sheet keeps it, sharing uses it up', async () => {
+  const photo = sample('white-desk.jpg');
+  await pc(`file ${photo}`);
+  const card = sharer.locator('.file-card');
+  await card.waitFor();
+  await sharer.waitForFunction(() => document.querySelector('.file-preview')?.naturalWidth > 0);
+  await mainPageHasPhoto();
+
+  await sharer.evaluate(() => { window.shareAnswer = 'AbortError'; });
+  await card.locator('.file-share').click();
+  await sharer.waitForFunction(() => window.shareAnswer === null);
+  await sharer.waitForTimeout(300);
+  assert.ok(await card.isVisible(), 'closing the share sheet keeps the photo here');
+  assert.equal(await card.locator('.clip-note').innerText(), '');
+  assert.equal((await clipsOnPc()).files.length, 1);
+
+  await card.locator('.file-share').click();
+  await sharer.waitForSelector('.file-share.done');
+  assert.deepEqual(await sharer.evaluate(() => window.shared), [{ names: ['white-desk.jpg'], type: 'image/jpeg', size: fs.statSync(photo).size, others: [] }]);
+  await sharer.waitForSelector('#incoming', { state: 'hidden' });
+  const state = await clipsOnPc();
+  assert.deepEqual(state.files, []);
+  assert.deepEqual([state.done.at(-1).how, state.done.at(-1).by], ['shared', 'phone']);
+  await page.waitForSelector('#incoming', { state: 'hidden' });
+});
+
+await step('any file: Share only; a big one is fetched on the tap, and a tap that ran out asks for one more', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'Taildrop-pc-'));
+  const notes = path.join(folder, 'Meeting notes.pdf');
+  fs.writeFileSync(notes, '%PDF-1.4 not really');
+  await pc(`file ${notes}`);
+  const card = sharer.locator('.file-card');
+  await card.waitFor();
+  assert.equal(await card.locator('.clip-kind').innerText(), 'FILE');
+  assert.equal(await card.locator('.file-tile').innerText(), 'PDF');
+  assert.deepEqual(await card.locator('.clip-actions .btn').allInnerTexts(), ['Share']);
+  assert.equal(await card.locator('.file-tip').count(), 0);
+  await shot(sharer, '02g-file-from-pc');
+
+  // Safari only shares inside a tap; if fetching outlasted it, the file is ready and the next tap shares at once.
+  await sharer.evaluate(() => { window.shareAnswer = 'NotAllowedError'; });
+  await card.locator('.file-share').click();
+  await sharer.waitForFunction(() => document.querySelector('.file-card .clip-note')?.textContent === 'Ready. Tap Share again.');
+  await card.locator('.file-share').click();
+  await sharer.waitForSelector('#incoming', { state: 'hidden' });
+  assert.deepEqual(await sharer.evaluate(() => window.shared.at(-1)), { names: ['Meeting notes.pdf'], type: 'application/pdf', size: fs.statSync(notes).size, others: [] });
+
+  const movie = path.join(folder, 'Holiday.mov');
+  fs.closeSync(fs.openSync(movie, 'w'));
+  fs.truncateSync(movie, 70 * 1024 * 1024); // bigger than what's fetched ahead of time
+  await pc(`file ${movie}`);
+  await card.waitFor();
+  assert.equal(await card.locator('.clip-kind').innerText(), 'VIDEO');
+  await card.locator('.file-share').click();
+  await sharer.waitForSelector('#incoming', { state: 'hidden', timeout: 30000 });
+  assert.deepEqual(await sharer.evaluate(() => window.shared.at(-1)), { names: ['Holiday.mov'], type: 'video/quicktime', size: 70 * 1024 * 1024, others: [] });
+  assert.equal((await clipsOnPc()).done.at(-1).how, 'shared');
+  assert.deepEqual(sharer.problems, []);
+  await sharer.context().close();
+  currentPage = page;
+  fs.rmSync(folder, { recursive: true, force: true });
+});
+
+await step('plain http (HTTPS off in Tailscale): a photo is copied with touch and hold, then Done; files get Download', async () => {
+  const context = await browser.newContext({ ...phone, baseURL: BASE });
+  await context.addInitScript(() => Object.defineProperty(window, 'isSecureContext', { get: () => false }));
+  const plain = await context.newPage();
+  currentPage = plain;
+  await plain.goto('/');
+  const photo = sample('white-desk.jpg');
+  await pc(`file ${photo}`);
+  const card = plain.locator('.file-card');
+  await card.waitFor();
+  await plain.waitForFunction(() => document.querySelector('.file-preview')?.naturalWidth > 0);
+  await mainPageHasPhoto();
+  assert.match(await card.locator('.photo-how').innerText(), /Touch and hold the photo, then tap Copy or Share/);
+  assert.deepEqual(await card.locator('.clip-actions .btn').allInnerTexts(), ['Download', 'Done']);
   assert.ok(await card.locator('.clip-dismiss').isHidden(), 'Done replaces the dismiss button on a photo');
-  await page.waitForFunction(() => document.querySelector('#clipAnnounce').textContent === 'New photo from your PC');
-  assert.deepEqual(await overflowing(page), []);
-  await shot(page, '02f-photo-from-pc');
+  await shot(plain, '02h-photo-from-pc-plain-http');
 
   // The phone's own touch-and-hold menu does the copying, so nothing may get in its way.
-  const menu = await page.evaluate(async () => {
+  const menu = await plain.evaluate(async () => {
     const image = document.querySelector('.file-preview');
     const css = (await (await fetch('/styles.css')).text()).replace(/\/\*[\s\S]*?\*\//g, '');
     const blockers = [...css.matchAll(/([^{}]+)\{[^}]*touch-callout:\s*none/g)].map(match => match[1].trim())
@@ -312,29 +451,41 @@ await step('nothing from the PC means nothing extra on the phone; a photo is for
   assert.deepEqual(menu, { blockers: [], inLink: false, pointer: 'auto' });
 
   await card.locator('.file-done').click();
-  await page.waitForSelector('#incoming', { state: 'hidden' });
-  const state = await clipsOnPc();
+  await plain.waitForSelector('#incoming', { state: 'hidden' });
+  let state = await clipsOnPc();
   assert.deepEqual(state.files, []);
-  assert.equal(state.done.at(-1).how, 'done');
-  assert.equal(state.done.at(-1).by, 'phone');
-});
+  assert.deepEqual([state.done.at(-1).how, state.done.at(-1).by], ['done', 'phone']);
+  await page.waitForSelector('#incoming', { state: 'hidden' });
 
-await step('Download still saves a photo, once', async () => {
-  const photo = sample('white-desk.jpg');
+  // Download still saves a photo, once.
   await pc(`file ${photo}`);
-  const card = page.locator('.file-card');
   await card.waitFor();
-  const [download] = await Promise.all([page.waitForEvent('download'), card.locator('.file-save').click()]);
+  await plain.waitForFunction(() => document.querySelector('.file-preview')?.naturalWidth > 0);
+  await mainPageHasPhoto();
+  const [download] = await Promise.all([plain.waitForEvent('download'), card.locator('.file-save').click()]);
   assert.equal(download.suggestedFilename(), 'white-desk.jpg');
   assert.equal(fs.statSync(await download.path()).size, fs.statSync(photo).size);
-  await page.waitForSelector('.file-save.done');
+  await plain.waitForSelector('.file-save.done');
   assert.equal(await card.locator('.file-done').count(), 0, 'Done goes once it is downloaded');
-  await page.waitForSelector('#incoming', { state: 'hidden', timeout: 6000 });
-  const state = await clipsOnPc();
+  await plain.waitForSelector('#incoming', { state: 'hidden', timeout: 6000 });
+  state = await clipsOnPc();
   assert.deepEqual(state.files, []);
-  assert.equal(state.done.at(-1).how, 'downloaded');
-  assert.equal(state.done.at(-1).by, 'phone');
+  assert.deepEqual([state.done.at(-1).how, state.done.at(-1).by], ['downloaded', 'phone']);
   assert.ok(fs.existsSync(photo), 'the PC keeps its own file');
+  await page.waitForSelector('#incoming', { state: 'hidden' });
+
+  // Other files: Download, and a word on how to get Share.
+  const notes = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'Taildrop-pc-')), 'Meeting notes.pdf');
+  fs.writeFileSync(notes, '%PDF-1.4 not really');
+  await pc(`file ${notes}`);
+  await card.waitFor();
+  assert.deepEqual(await card.locator('.clip-actions .btn').allInnerTexts(), ['Download']);
+  assert.match(await card.locator('.file-tip').innerText(), /HTTPS in Tailscale/);
+  await card.locator('.clip-dismiss').click();
+  await plain.waitForSelector('#incoming', { state: 'hidden' });
+  await page.waitForSelector('#incoming', { state: 'hidden' });
+  await context.close();
+  currentPage = page;
 });
 
 await step('any file: dismissed on the phone, or taken back by the PC, it goes away on both sides', async () => {
@@ -346,7 +497,7 @@ await step('any file: dismissed on the phone, or taken back by the PC, it goes a
   assert.equal(await card.locator('.clip-kind').innerText(), 'FILE');
   assert.equal(await card.locator('.file-tile').innerText(), 'PDF');
   assert.equal(await card.locator('.file-preview').count(), 0);
-  await shot(page, '02g-file-from-pc');
+  await shot(page, '02i-file-from-pc-no-share');
   await card.locator('.clip-dismiss').click();
   await page.waitForSelector('#incoming', { state: 'hidden' });
   assert.deepEqual((await clipsOnPc()).files, []);

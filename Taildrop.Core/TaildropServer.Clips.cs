@@ -11,7 +11,7 @@ namespace Taildrop.Core;
 public sealed record Clip(string Id, string Text, string From, DateTimeOffset Created, string? Url);
 
 /// <summary>A clip (or a file for the phone) that was just used up, so the side that sent it can say what happened to it.</summary>
-/// <param name="How">"copied", "opened" or "dismissed"; for files "downloaded", "done", "dismissed" or "missing".</param>
+/// <param name="How">"copied", "opened" or "dismissed"; for files "downloaded", "shared", "copied", "done", "dismissed" or "missing".</param>
 /// <param name="By">"phone" or "computer": who used it up.</param>
 public sealed record ClipDone(string Id, string From, string How, string By, DateTimeOffset At);
 

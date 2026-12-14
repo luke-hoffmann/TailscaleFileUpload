@@ -1,7 +1,7 @@
 // Text and links, both ways, and files from the PC, one time each. Things the PC sends appear as cards at the top of
 // the page (only then: with nothing from the PC, there is no card and no section): a big Copy (and Open, for a link)
-// for text, a picture preview and Download for a file. Text sent from here waits in a short list until the PC
-// copies it. Either way, something disappears from both screens as soon as it is used.
+// for text; Share and Copy for a file (Download only where a browser can do neither). Text sent from here waits in a
+// short list until the PC copies it. Either way, something disappears from both screens as soon as it is used.
 //
 // Updates arrive over a long poll (GET /api/clips?after=version), which the PC answers as soon as anything changes.
 
@@ -121,12 +121,13 @@ function oneLine(text) {
 // ---------- folding things away ----------
 
 function foldAway(element, then) {
-  if (reducedMotion.matches || !element.isConnected) { element.remove(); then?.(); return; }
+  const gone = () => { element.remove(); element.release?.(); then?.(); };
+  if (reducedMotion.matches || !element.isConnected) { gone(); return; }
   element.style.height = `${element.offsetHeight}px`;
   element.classList.add('leaving');
   requestAnimationFrame(() => requestAnimationFrame(() => { element.style.height = '0px'; }));
   let finished = false;
-  const done = () => { if (finished) return; finished = true; element.remove(); then?.(); };
+  const done = () => { if (finished) return; finished = true; gone(); };
   element.addEventListener('transitionend', event => { if (event.propertyName === 'height') done(); });
   setTimeout(done, 600); // in case no transition ran
 }
@@ -226,10 +227,104 @@ function clampIfLong(el) {
 }
 
 // ---------- cards: files the PC sent ----------
+//
+// Nothing from the PC should need saving first: a file is one tap from where it's going. On a secure (HTTPS) page,
+// Share hands the real file to the phone's share sheet (Messages, Mail, WhatsApp, Save to Files, any app) and Copy
+// puts a photo on the clipboard. The page fetches the bytes itself (/data, which doesn't use the file up), then tells
+// the PC how it went. Over plain http browsers allow neither, so a photo falls back to the phone's own touch-and-hold
+// menu and other files to Download.
+
+const SHARE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 14.5V3.5"/><path d="m7.75 7.5 4.25-4.25 4.25 4.25"/><path d="M8.5 10.5H7a2 2 0 0 0-2 2V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6.5a2 2 0 0 0-2-2h-1.5"/></svg>';
+const PREFETCH_BYTES = 64 * 1024 * 1024; // files up to this size are fetched as soon as they arrive, so Share is instant
+const MAX_CANVAS_PIXELS = 16_000_000;    // iOS refuses bigger canvases; a larger photo is copied slightly smaller
+const USED_LINGER_MS = 1200;             // "Shared" / "Copied" stays on a file card this long
+
+// Enough types for canShare: Chrome turns down files whose type it doesn't know; Safari takes anything.
+const TYPES = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic',
+  heif: 'image/heif', avif: 'image/avif', bmp: 'image/bmp', pdf: 'application/pdf', txt: 'text/plain', csv: 'text/csv',
+  mp4: 'video/mp4', mov: 'video/quicktime', m4v: 'video/x-m4v', webm: 'video/webm', mp3: 'audio/mpeg', m4a: 'audio/mp4',
+  wav: 'audio/wav', zip: 'application/zip', json: 'application/json',
+  doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+};
 
 function extensionOf(name) {
   const match = /\.([a-z0-9]{1,5})$/i.exec(name);
   return match ? match[1].toUpperCase().slice(0, 4) : 'FILE';
+}
+
+/** The phone's share sheet can take this file: secure pages only. */
+function canShare(file) {
+  if (!window.isSecureContext || typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') return false;
+  const type = TYPES[/\.([a-z0-9]+)$/i.exec(file.name)?.[1].toLowerCase()] || 'application/octet-stream';
+  try { return navigator.canShare({ files: [new File([''], file.name, { type })] }); } catch { return false; }
+}
+
+/** A picture can go straight on the clipboard: secure pages only. */
+function canCopyPictures() {
+  return window.isSecureContext && typeof navigator.clipboard?.write === 'function' && typeof ClipboardItem === 'function';
+}
+
+/**
+ * Fetches a file's bytes for Share and Copy, once. This is not a download: the PC keeps it on offer until this page
+ * says it was shared, copied or dismissed. state.progress, if set, hears how far along it is (0 to 1).
+ */
+function load(state) {
+  if (state.loading) return state.loading;
+  const { file } = state;
+  state.loading = (async () => {
+    const response = await fetch(`/api/outbox/${file.id}/data`, { cache: 'no-store', headers: { 'X-Taildrop': '1' } });
+    if (!response.ok) {
+      let message = 'Couldn’t get it from your PC. Try again.';
+      try { message = (await response.json()).error || message; } catch { /* not JSON */ }
+      const error = new Error(message);
+      error.status = response.status;
+      throw error;
+    }
+    const chunks = [];
+    let received = 0;
+    const reader = response.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      received += value.length;
+      state.progress?.(file.size ? Math.min(1, received / file.size) : 1);
+    }
+    const type = (response.headers.get('Content-Type') || '').split(';')[0];
+    state.data = new File(chunks, file.name, { type });
+    return state.data;
+  })();
+  state.loading.catch(() => { state.loading = null; }); // a later tap tries again
+  return state.loading;
+}
+
+// Smaller files are fetched one after another as they arrive, so they're ready before anyone taps Share.
+let prefetching = Promise.resolve();
+function prefetch(state) {
+  prefetching = prefetching.then(() => (state.card.isConnected ? load(state) : null)).catch(() => {});
+}
+
+/** The photo as a PNG, the one picture type every browser puts on the clipboard. */
+async function pngOf(state, image) {
+  const data = await load(state);
+  if (data.type === 'image/png') return new Blob([data], { type: 'image/png' });
+  await image.decode(); // already showing (from the same bytes), so this is immediate
+  const scale = Math.min(1, Math.sqrt(MAX_CANVAS_PIXELS / (image.naturalWidth * image.naturalHeight)));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+  const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+  canvas.width = canvas.height = 0; // let iOS have the memory back now
+  if (!png) throw new Error('Couldn’t make a picture to copy');
+  return png;
+}
+
+function label(button, text) {
+  button.querySelector('span').textContent = text;
 }
 
 function fileCard(file) {
@@ -238,6 +333,9 @@ function fileCard(file) {
   el.dataset.id = file.id;
   const kind = file.isPicture ? 'Photo' : VIDEO_TYPES.test(file.name) ? 'Video' : 'File';
   const preview = file.isPicture && file.size <= MAX_PREVIEW_BYTES;
+  const share = canShare(file);
+  const copy = preview && canCopyPictures();
+  const touchAndHold = preview && !copy; // plain http: the phone's own menu copies the photo, then Done
   el.setAttribute('aria-label', `${kind} from your PC`);
   el.innerHTML = `
     <div class="clip-head">
@@ -245,58 +343,176 @@ function fileCard(file) {
       <span class="clip-time"></span>
       <button class="btn btn-icon clip-dismiss" type="button" aria-label="Dismiss">${CLOSE_ICON}</button>
     </div>
-    ${preview ? `<img class="file-preview" decoding="async">
-    <p class="photo-how">${COPY_ICON}<span></span></p>` : ''}
+    ${preview ? '<img class="file-preview" decoding="async">' : ''}
+    ${touchAndHold ? `<p class="photo-how">${COPY_ICON}<span></span></p>` : ''}
     <div class="file-line">
       <span class="file-tile" aria-hidden="true"></span>
       <span class="file-meta"><span class="file-name"></span><span class="file-size"></span></span>
     </div>
-    <div class="clip-actions">
-      <a class="btn btn-lg file-save ${preview ? 'btn-tinted' : 'btn-filled'}" download><span>Download</span></a>
-      ${preview ? '<button class="btn btn-filled btn-lg file-done" type="button"><span>Done</span></button>' : ''}
-    </div>`;
+    <p class="clip-note" role="status"></p>
+    <div class="clip-actions"></div>
+    ${!share && !preview && !window.isSecureContext ? '<p class="file-tip">Turn on HTTPS in Tailscale to share files straight into apps.</p>' : ''}`;
   el.querySelector('.clip-kind span').textContent = kind;
   el.querySelector('.file-name').textContent = file.name;
   el.querySelector('.file-size').textContent = formatBytes(file.size);
   el.querySelector('.file-tile').textContent = extensionOf(file.name);
 
-  // A photo is mostly wanted on the clipboard (to paste into Messages), not saved. The page is plain http, where
-  // browsers won't let a page put a picture on the clipboard, so the phone's own menu does it: touch and hold the
-  // photo, then Copy. Nothing here may block that menu (no -webkit-touch-callout: none, no link around the image).
+  const state = { file, card: el, data: null, loading: null, progress: null, busy: false, url: null };
+  const actions = el.querySelector('.clip-actions');
+  const note = el.querySelector('.clip-note');
+  const say = (text, isError = false) => { note.textContent = text; note.classList.toggle('info', !isError); };
   const image = el.querySelector('.file-preview');
-  const save = el.querySelector('.file-save');
+  const used = (button, text, how) => {
+    el.classList.add('used');
+    button.classList.add('done');
+    button.innerHTML = `${CHECK_ICON}<span>${text}</span>`;
+    say('');
+    finish(file.id, how);
+    announce(`${text} ${file.name}`);
+    setTimeout(() => forget(file.id), USED_LINGER_MS);
+  };
+
+  // Download: the fallback where this browser can't Share. A plain link, so the browser's own download (and its
+  // "Save" prompt) handles it; the PC marks it done when all of it has arrived, and the card then folds away.
+  const downloadButton = primary => {
+    const save = document.createElement('a');
+    save.className = `btn btn-lg file-save ${primary ? 'btn-filled' : 'btn-tinted'}`;
+    save.download = '';
+    save.href = `/api/outbox/${file.id}`;
+    save.setAttribute('aria-label', `Download ${file.name}`);
+    save.innerHTML = '<span>Download</span>';
+    save.addEventListener('click', () => {
+      if (el.classList.contains('used')) return;
+      label(save, 'Downloading…');
+      clearTimeout(save.reset);
+      save.reset = setTimeout(() => { if (!el.classList.contains('used')) label(save, 'Download'); }, 8000);
+    });
+    return save;
+  };
+
+  // Secondary action first, the main one last (on the right): [Copy][Share], [Download][Copy], [Download][Done].
+  if (!share) actions.append(downloadButton(!copy && !touchAndHold));
+
+  if (copy) {
+    const copyButton = document.createElement('button');
+    copyButton.type = 'button';
+    copyButton.className = `btn btn-lg file-copy ${share ? 'btn-tinted' : 'btn-filled'}`;
+    copyButton.innerHTML = '<span>Copy</span>';
+    copyButton.setAttribute('aria-label', `Copy ${file.name}`);
+    copyButton.addEventListener('click', async () => {
+      if (el.classList.contains('used') || state.busy) return;
+      state.busy = true;
+      label(copyButton, 'Copying…');
+      try {
+        // write() runs inside the tap; the picture itself may follow (Safari waits for the promise).
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngOf(state, image) })]);
+      } catch {
+        label(copyButton, 'Copy');
+        say(share ? 'Couldn’t copy this photo. Tap Share, then Copy.' : 'Couldn’t copy this photo.', true);
+        return;
+      } finally {
+        state.busy = false;
+      }
+      used(copyButton, 'Copied', 'copied');
+    });
+    actions.append(copyButton);
+  }
+
+  if (share) {
+    const shareButton = document.createElement('button');
+    shareButton.type = 'button';
+    shareButton.className = 'btn btn-filled btn-lg file-share';
+    shareButton.innerHTML = `${SHARE_ICON}<span>Share</span>`;
+    shareButton.setAttribute('aria-label', `Share ${file.name}`);
+    shareButton.addEventListener('click', async () => {
+      if (el.classList.contains('used') || state.busy) return;
+      state.busy = true;
+      say('');
+      try {
+        let data = state.data;
+        if (!data) { // a big file, fetched now; the button shows how far along it is
+          label(shareButton, 'Getting…');
+          state.progress = part => label(shareButton, `Getting… ${Math.round(part * 100)}%`);
+          try { data = await load(state); }
+          catch (error) {
+            say(error.status ? error.message : 'Couldn’t get it from your PC. Try again.', true);
+            if (error.status === 404 || error.status === 410) { el.classList.add('used'); setTimeout(() => forget(file.id), 2500); }
+            return;
+          } finally {
+            state.progress = null;
+            label(shareButton, 'Share');
+          }
+        }
+        if (!navigator.canShare({ files: [data] })) { // this browser won't share this type after all
+          shareButton.replaceWith(downloadButton(true));
+          return;
+        }
+        try {
+          await navigator.share({ files: [data] }); // only the file: added text would arrive as a second item
+        } catch (error) {
+          if (error.name === 'AbortError') return; // closed the share sheet: still here for another go
+          // Fetching took longer than the browser lets a tap count; it's ready now, so the next tap shares at once.
+          say(error.name === 'NotAllowedError' ? 'Ready. Tap Share again.' : 'Couldn’t open the share sheet.', error.name !== 'NotAllowedError');
+          return;
+        }
+        used(shareButton, 'Shared', 'shared');
+      } finally {
+        state.busy = false;
+      }
+    });
+    actions.append(shareButton);
+  }
+
   if (image) {
     el.classList.add('has-preview');
     image.alt = file.name;
-    el.querySelector('.photo-how span').innerHTML = HOVER_POINTER.matches
-      ? 'Right-click the picture, then <strong>Copy Image</strong>.'
-      : 'Touch and hold the photo, then tap <strong>Copy</strong> to paste it anywhere.';
+    if (touchAndHold) {
+      // Over plain http no page may put a picture on the clipboard, so the phone's own menu does it: touch and hold
+      // the photo, then Copy (or Share). Nothing here may block that menu (no -webkit-touch-callout: none, no link
+      // around the image).
+      el.classList.add('has-done');
+      el.querySelector('.photo-how span').innerHTML = HOVER_POINTER.matches
+        ? 'Right-click the picture, then <strong>Copy Image</strong>.'
+        : 'Touch and hold the photo, then tap <strong>Copy</strong> or <strong>Share</strong>.';
+      const done = document.createElement('button');
+      done.type = 'button';
+      done.className = 'btn btn-filled btn-lg file-done';
+      done.innerHTML = '<span>Done</span>';
+      done.addEventListener('click', () => {
+        if (el.classList.contains('used')) return;
+        el.classList.add('used');
+        finish(file.id, 'done');
+        forget(file.id);
+      });
+      actions.append(done);
+    }
     image.addEventListener('error', () => { // too big, or a format this browser can't show (HEIC outside Safari)
       image.remove();
-      el.classList.remove('has-preview');
+      el.classList.remove('has-preview', 'has-done');
       el.querySelector('.photo-how')?.remove();
       el.querySelector('.file-done')?.remove();
-      save.classList.replace('btn-tinted', 'btn-filled');
+      el.querySelector('.file-copy')?.remove();
+      el.querySelector('.file-save')?.classList.replace('btn-tinted', 'btn-filled');
     });
-    image.src = `/api/outbox/${file.id}/preview`;
-    el.querySelector('.file-done').addEventListener('click', () => {
-      if (el.classList.contains('used')) return;
-      el.classList.add('used');
-      finish(file.id, 'done');
-      forget(file.id);
-    });
+    if (share || copy) {
+      // One fetch serves the preview, Copy and Share.
+      load(state).then(data => {
+        if (!el.isConnected) return; // gone already
+        state.url = URL.createObjectURL(data);
+        image.src = state.url;
+      }, () => { image.src = `/api/outbox/${file.id}/preview`; });
+    } else {
+      image.src = `/api/outbox/${file.id}/preview`;
+    }
+  } else if (share && file.size <= PREFETCH_BYTES) {
+    prefetch(state);
   }
 
-  // A plain link, so the browser's own download (and its "Save" prompt) handles it; the PC marks it done when all of
-  // it has arrived, and this card then says so and folds away.
-  save.href = `/api/outbox/${file.id}`;
-  save.setAttribute('aria-label', `Download ${file.name}`);
-  save.addEventListener('click', () => {
-    if (el.classList.contains('used')) return;
-    save.querySelector('span').textContent = 'Downloading…';
-    clearTimeout(save.reset);
-    save.reset = setTimeout(() => { if (!el.classList.contains('used')) save.querySelector('span').textContent = 'Download'; }, 8000);
-  });
+  el.release = () => { // the card is gone: let go of the bytes
+    if (state.url) URL.revokeObjectURL(state.url);
+    state.data = null;
+    state.url = null;
+  };
 
   el.querySelector('.clip-dismiss').addEventListener('click', () => {
     el.classList.add('used');
@@ -312,9 +528,11 @@ function downloaded(entry) {
   const el = entry.el;
   el.classList.add('used');
   const save = el.querySelector('.file-save');
-  clearTimeout(save.reset);
-  save.classList.add('done');
-  save.innerHTML = `${CHECK_ICON}<span>Downloaded</span>`;
+  if (save) {
+    clearTimeout(save.reset);
+    save.classList.add('done');
+    save.innerHTML = `${CHECK_ICON}<span>Downloaded</span>`;
+  }
   el.querySelector('.file-done')?.remove();
   announce(`Downloaded ${entry.clip.name}`);
   setTimeout(() => foldAway(el, refresh), DOWNLOADED_LINGER_MS);

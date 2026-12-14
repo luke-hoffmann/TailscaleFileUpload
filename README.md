@@ -9,6 +9,8 @@ files to the phone**.
 ## Use
 
 1. Copy `Taildrop.exe` to the computer (see [Get the exe](#get-the-exe)) and connect both the computer and phone to Tailscale.
+   Once per tailnet, turn on **HTTPS Certificates** (Tailscale admin console → DNS) so the phone gets one-tap
+   **Share** and **Copy** for things from the PC (see [HTTPS](#https)).
 2. Double-click `Taildrop.exe`. The window shows a QR code; scan it with the phone (or **Copy link**).
 3. On the phone, pick one of two actions:
    - **Scan Document**: take a photo of a page or receipt. It lands in the inbox about a second later.
@@ -36,8 +38,8 @@ A one-time clipboard between the two devices, for the link or snippet you'd othe
   Taildrop closes.
 - Up to 100,000 characters. Copied files and pictures go as [PC → phone files](#pc--phone-files); from the phone,
   use **Send Photos or Files**.
-- The phone page is plain `http` over Tailscale, where browsers don't let a page read the clipboard, so on the phone
-  you paste with the text field's own **Paste** menu. **Copy** works normally.
+- **Copy** works over plain `http` too. Reading the clipboard needs [HTTPS](#https): with it the phone page has a
+  **Paste** button; without it you paste with the text field's own **Paste** menu.
 
 ## PC → phone files
 
@@ -45,15 +47,34 @@ Phone → PC is the main path, so the phone page shows nothing from the PC until
 
 - **Send:** in the PC's **Share** card click **Send files…**, drop files anywhere on the Taildrop window, or copy
   files or a picture (say, a screenshot) and press **Ctrl+V** / **Send clipboard**.
-- **Photos are for copying:** a **From Your PC** card pops up at the top of the page with the photo. Touch and hold
-  it, tap **Copy**, and paste it into Messages or anywhere; tap **Done** when finished. Nothing lands in Files or
-  Photos unless you want it (**Download**, or *Save to Photos* in the same menu). There's no one-tap Copy button
-  because the page is plain `http`, where browsers won't let a page put a picture on the clipboard.
-- **Other files:** tap **Download** (iPhone saves to *Files › Downloads*).
-- **One time:** once downloaded, done or dismissed it leaves both screens, and the PC says so. **Cancel** on the PC
+- **Nothing to download:** a **From Your PC** card pops up at the top of the page. Tap **Share** and the iPhone's
+  own share sheet opens with the real file: Messages, Mail, WhatsApp, Notes, *Save to Files*, *Save Image*, any app.
+  For a photo, **Copy** puts the picture itself on the clipboard to paste anywhere.
+- Files up to 64 MB are fetched as soon as they arrive, so Share opens at once. A bigger one is fetched when you tap
+  (the button counts up); if that takes too long for Safari, the card says *Ready. Tap Share again.*
+- **Without HTTPS** (plain `http`) browsers allow neither, so it falls back: touch and hold a photo, then **Copy** or
+  **Share**, then tap **Done**; other files get **Download** (*Files › Downloads*). The PC window says how to turn
+  HTTPS on.
+- **One time:** once shared, copied, downloaded, done or dismissed it leaves both screens, and the PC says so
+  ("Your phone shared Lease.pdf"). Closing the share sheet without picking an app keeps it. **Cancel** on the PC
   takes it back. Up to 50 can wait at once.
 - Files you pick or drop are sent from where they are, not copied; moving or deleting one takes it off the phone.
-  Pasted pictures are held in the temporary inbox's hidden `.outbox` folder and deleted after download or on close.
+  Pasted pictures are held in the temporary inbox's hidden `.outbox` folder and deleted once used up or on close.
+
+## HTTPS
+
+Share and Copy for files from the PC (and the phone's Paste button) need a secure `https` page. Tailscale gives your
+computer a real certificate for its tailnet name, once **HTTPS Certificates** is on for the tailnet:
+
+1. Open the Tailscale admin console → **DNS** (Taildrop's window links there: *One-tap Share: turn on HTTPS in
+   Tailscale ›* under the QR code).
+2. Under **HTTPS Certificates**, click **Enable HTTPS**. MagicDNS must be on too (it is by default).
+3. Restart Taildrop and scan the new QR code: it now reads `https://<your-computer>.<tailnet>.ts.net`.
+
+Taildrop then runs `tailscale serve` for as long as its window is open: the receiver listens on this computer only
+and Tailscale publishes it to your own tailnet (never the internet; Funnel is not used). The first visit after
+starting can take a few seconds while Tailscale fetches the certificate; Taildrop asks for it as soon as it starts.
+Without HTTPS everything else works as before over plain `http`.
 
 ## Scanning
 
@@ -116,7 +137,7 @@ includes OpenCV for scanning.
 ## Requirements
 
 - Windows 10 or 11, x64
-- Tailscale connected on both devices
+- Tailscale connected on both devices; for one-tap Share and Copy on the phone, [HTTPS](#https) on for the tailnet
 - The Microsoft Visual C++ Redistributable (x64) for scanning; most PCs already have it. If the phone shows
   *"Not available on this computer"* under Scan Document, installing it is the fix; sending files keeps working either way.
 
@@ -125,7 +146,9 @@ used nor needed.
 
 ## What it does
 
-- Listens only on this computer's Tailscale IPv4 address, never on Wi-Fi or the public internet. Anyone on your
+- With HTTPS: listens only on 127.0.0.1, published to your tailnet by `tailscale serve` while the window is open (the
+  serve process is tied to Taildrop, so it ends even if Taildrop crashes). Without: listens only on this computer's
+  Tailscale IPv4 address. Never on Wi-Fi or the public internet. Anyone on your
   tailnet who opens the page can send files and see text waiting for the phone, just like your own phone can.
 - Answers clipboard and PC → phone file requests only when addressed by IP or Tailscale name, so a web page can't
   use DNS tricks to read them. Only files you chose to send are served, never the inbox or anything else on the PC.
@@ -162,6 +185,7 @@ used nor needed.
 ```bash
 dotnet test Taildrop.Core.Tests                                      # engine + server tests (Linux/macOS/Windows)
 dotnet run --project tools/DevHost                                     # phone page at http://127.0.0.1:8787
+dotnet run --project tools/DevHost -- --serve                          # ...and at https://<this computer>.ts.net for a phone
                                                                        # type "send <text>", "copy", "list" to act as the PC's Share card,
                                                                        # "file <path>", "unfile", "files" to offer a file to the phone
 

@@ -159,7 +159,48 @@ public sealed class OutboxTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await _http.SendAsync(Delete(file.Id))).StatusCode);
     }
 
+    [Fact]
+    public async Task ShareAndCopy_FetchTheBytesWithoutUsingThemUp_ThenThePhoneSaysHowItWent()
+    {
+        var file = _server.SendFileToPhone(DesktopFile("Lease.pdf", "%PDF-1.4 lease"));
+
+        // Only Taildrop's own page may fetch the bytes this way: a link or form elsewhere can't add the header.
+        Assert.Equal(HttpStatusCode.Forbidden, (await _http.GetAsync($"/api/outbox/{file.Id}/data")).StatusCode);
+
+        for (var i = 0; i < 2; i++) // fetched for Share, then again (the share sheet was closed, say): still on offer
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, $"/api/outbox/{file.Id}/data");
+            request.Headers.Add("X-Taildrop", "1");
+            var response = await _http.SendAsync(request);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("application/pdf", response.Content.Headers.ContentType?.MediaType);
+            Assert.Equal("%PDF-1.4 lease", await response.Content.ReadAsStringAsync());
+        }
+        await Task.Delay(100);
+        Assert.Single(_server.FilesForPhone);
+        Assert.Empty(_server.RecentlyDoneClips);
+
+        Assert.Equal(HttpStatusCode.OK, (await _http.SendAsync(Delete(file.Id, how: "shared"))).StatusCode);
+        Assert.Empty(_server.FilesForPhone);
+        Assert.Equal(("shared", "phone"), (_server.RecentlyDoneClips.Single().How, _server.RecentlyDoneClips.Single().By));
+    }
+
+    [Fact]
+    public async Task ShareFetch_OfAFileGoneFromThePc_TakesItOffThePhone()
+    {
+        var path = DesktopFile("gone.txt", "x");
+        var file = _server.SendFileToPhone(path);
+        File.Delete(path);
+        var request = new HttpRequestMessage(HttpMethod.Get, $"/api/outbox/{file.Id}/data");
+        request.Headers.Add("X-Taildrop", "1");
+        Assert.Equal(HttpStatusCode.Gone, (await _http.SendAsync(request)).StatusCode);
+        Assert.Empty(_server.FilesForPhone);
+        Assert.Equal("missing", Assert.Single(_server.RecentlyDoneClips).How);
+    }
+
     [Theory]
+    [InlineData("shared", "shared")]       // handed to an app through the phone's share sheet
+    [InlineData("copied", "copied")]       // put on the phone's clipboard with Copy
     [InlineData("done", "done")]           // copied the photo on the phone, then tapped Done
     [InlineData("dismissed", "dismissed")]
     [InlineData("downloaded", "dismissed")] // only the server decides a download finished

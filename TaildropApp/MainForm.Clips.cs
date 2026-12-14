@@ -400,11 +400,13 @@ sealed partial class MainForm
             if (ended is null || ended.By == "computer" && ended.How != "missing") continue; // taken back here: already said so
             ShowClipNote(ended.How switch
             {
+                "shared" => $"Your phone shared {name}.",
+                "copied" => $"Your phone copied {name}.",
                 "downloaded" => $"Your phone downloaded {name}.",
                 "done" => $"Your phone is done with {name}.",
                 "missing" => $"{name} was moved or deleted on this PC, so it was taken off your phone.",
                 _ => $"{name} was dismissed on your phone."
-            }, ended.How switch { "downloaded" or "done" => Tone.Accent, "missing" => Tone.Danger, _ => Tone.Secondary });
+            }, ended.How switch { "shared" or "copied" or "downloaded" or "done" => Tone.Accent, "missing" => Tone.Danger, _ => Tone.Secondary });
         }
         _knownFiles = waitingFiles;
         foreach (var gone in _offeredPaths.Keys.Where(id => !waitingFiles.ContainsKey(id)).ToList()) _offeredPaths.Remove(gone);

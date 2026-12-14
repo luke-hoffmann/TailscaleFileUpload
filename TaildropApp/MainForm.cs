@@ -57,6 +57,9 @@ sealed partial class MainForm : Form
     HashSet<string> _knownNames = new(StringComparer.OrdinalIgnoreCase);
 
     TaildropServer? _server;
+    TailscaleServe? _serve;
+    CancellationTokenSource? _warmUp;
+    bool _secure;
     Process? _cleanupProcess;
     Bitmap? _qrBitmap;
     string? _taildropUrl;
@@ -229,6 +232,7 @@ sealed partial class MainForm : Form
         _captionLabel.Dock = DockStyle.Top;
         _captionLabel.Height = 24;
         _captionLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _captionLabel.Click += (_, _) => OpenHttpsSettings();
 
         _qrView.Dock = DockStyle.Fill;
         _qrView.Click += (_, _) => ShowQrDialog();
@@ -470,19 +474,35 @@ sealed partial class MainForm : Form
             SetStartingState();
             await StopTaildropAsync();
 
-            var tailscaleIp = await Task.Run(GetTailscaleIPv4);
+            var tailscale = Tailscale.FindExecutable();
+            var status = tailscale is null ? null : await Tailscale.GetStatusAsync(tailscale);
+            var tailscaleIp = status?.IPv4 ?? await Task.Run(GetTailscaleIPv4);
             if (tailscaleIp is null)
             {
                 SetErrorState("Connect Tailscale on this computer, then click Try again.");
                 return;
             }
 
-            _taildropUrl = $"http://{tailscaleIp}:{Port}";
+            // With HTTPS certificates on in the tailnet, the receiver listens on this computer only and `tailscale
+            // serve` publishes it at https://<this computer>.ts.net. Only a secure page may hand a file to the phone's
+            // share sheet or put a picture on its clipboard. Otherwise it listens on the Tailscale address over plain
+            // HTTP, as before, and the phone falls back to touch-and-hold and Download.
             try
             {
-                _server = new TaildropServer(_inboxPath!);
-                _server.ClipsChanged += Server_ClipsChanged;
-                await _server.StartAsync(IPAddress.Parse(tailscaleIp), Port);
+                if (tailscale is not null && status is { HttpsEnabled: true, DnsName: { } dnsName })
+                {
+                    _server = new TaildropServer(_inboxPath!);
+                    _server.ClipsChanged += Server_ClipsChanged;
+                    await _server.StartAsync(IPAddress.Loopback, 0);
+                    _serve = await TailscaleServe.StartAsync(tailscale, dnsName, _server.Port);
+                    if (_serve is null) await StopTaildropAsync();
+                }
+                if (_serve is null)
+                {
+                    _server = new TaildropServer(_inboxPath!);
+                    _server.ClipsChanged += Server_ClipsChanged;
+                    await _server.StartAsync(IPAddress.Parse(tailscaleIp), Port);
+                }
                 if (_cleanupProcess is null) StartCleanupWatcher(Environment.ProcessId);
             }
             catch (Exception ex)
@@ -494,7 +514,31 @@ sealed partial class MainForm : Form
                 return;
             }
 
-            SetReadyState(_taildropUrl);
+            if (_serve is { } serve)
+            {
+                _taildropUrl = serve.Url;
+                serve.Stopped += () =>
+                {
+                    if (IsDisposed || !IsHandleCreated || _cleanupStarted) return;
+                    try
+                    {
+                        BeginInvoke(async () =>
+                        {
+                            if (_serve != serve || _cleanupStarted) return;
+                            await StopTaildropAsync();
+                            SetErrorState("The secure Tailscale link stopped (was Tailscale restarted or logged out?). Click Try again.");
+                        });
+                    }
+                    catch (InvalidOperationException) { /* the window is closing */ }
+                };
+                SetReadyState(_taildropUrl, secure: true);
+                WarmUpSecureLink(serve);
+            }
+            else
+            {
+                _taildropUrl = $"http://{tailscaleIp}:{Port}";
+                SetReadyState(_taildropUrl, secure: false);
+            }
         }
         finally
         {
@@ -502,8 +546,27 @@ sealed partial class MainForm : Form
         }
     }
 
+    /// <summary>The first visit to a new HTTPS name waits for its certificate; fetch it now, while nobody is waiting.</summary>
+    async void WarmUpSecureLink(TailscaleServe serve)
+    {
+        _warmUp?.Cancel();
+        var warmUp = _warmUp = new CancellationTokenSource();
+        _captionLabel.Text = "Preparing the secure link…";
+        var ready = await serve.WarmUpAsync(warmUp.Token);
+        if (warmUp.IsCancellationRequested || _serve != serve) return;
+        // If this computer can't reach its own name, the phone still can; the certificate then comes on its first visit.
+        _captionLabel.Text = ready ? "Scan with your phone's camera" : "Scan with your phone (the first load can take a moment)";
+    }
+
     async Task StopTaildropAsync()
     {
+        _warmUp?.Cancel();
+        _warmUp = null;
+        if (_serve is not null)
+        {
+            await _serve.DisposeAsync();
+            _serve = null;
+        }
         if (_server is not null)
         {
             _server.ClipsChanged -= Server_ClipsChanged;
@@ -533,6 +596,7 @@ sealed partial class MainForm : Form
         _statusLabel.Text = "Starting…";
         _statusLabel.Fore(Tone.Secondary);
         _captionLabel.Text = "";
+        _captionLabel.Cursor = Cursors.Default;
         SetQr(null, "Starting…");
         _messageLabel.Font = UiFonts.Body;
         _messageLabel.Text = "Finding your Tailscale address…";
@@ -543,14 +607,18 @@ sealed partial class MainForm : Form
         SetShareEnabled(false);
     }
 
-    void SetReadyState(string url)
+    void SetReadyState(string url, bool secure)
     {
         _failed = false;
+        _secure = secure;
         _statusDot.Tone = Tone.Accent;
         _statusDot.Halo = true;
         _statusLabel.Text = "Ready — keep this window open";
         _statusLabel.Fore(Tone.Accent);
-        _captionLabel.Text = "Scan with your phone's camera";
+        // Over plain HTTP everything works, but the phone can't Share or Copy files in one tap; say how to get that.
+        _captionLabel.Text = secure ? "Scan with your phone's camera" : "One-tap Share: turn on HTTPS in Tailscale ›";
+        _captionLabel.Cursor = secure ? Cursors.Default : Cursors.Hand;
+        _captionLabel.Fore(secure ? Tone.Secondary : Tone.Accent);
         try
         {
             SetQr(CreateQrBitmap(url), "");
@@ -575,6 +643,7 @@ sealed partial class MainForm : Form
         _statusLabel.Text = "Not running";
         _statusLabel.Fore(Tone.Danger);
         _captionLabel.Text = "";
+        _captionLabel.Cursor = Cursors.Default;
         SetQr(null, "No QR code yet");
         _messageLabel.Font = UiFonts.Small;
         _messageLabel.Text = message;
@@ -667,31 +736,18 @@ sealed partial class MainForm : Form
 
     #region Tailscale discovery
 
-    static string? FindTailscaleExe()
+    /// <summary>Over plain HTTP the caption under the QR code links to where HTTPS certificates are turned on (once per tailnet).</summary>
+    void OpenHttpsSettings()
     {
-        var pathVar = Environment.GetEnvironmentVariable("PATH") ?? "";
-        foreach (var dir in pathVar.Split(Path.PathSeparator))
-        {
-            try
-            {
-                if (dir.Length == 0) continue;
-                var candidate = Path.Combine(dir, "tailscale.exe");
-                if (File.Exists(candidate)) return candidate;
-            }
-            catch { /* ignore malformed PATH entries */ }
-        }
-
-        var fallbacks = new[]
-        {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Tailscale", "tailscale.exe")
-        };
-        return fallbacks.FirstOrDefault(File.Exists);
+        if (_failed || _secure || _taildropUrl is null) return;
+        try { Process.Start(new ProcessStartInfo("https://login.tailscale.com/admin/dns") { UseShellExecute = true }); }
+        catch (Exception ex) { ShowStatus($"Could not open the browser: {ex.Message}", Tone.Danger); return; }
+        ShowStatus("Under HTTPS Certificates, click Enable HTTPS, then restart Taildrop.", Tone.Accent);
     }
 
     static string? GetTailscaleIPv4()
     {
-        var tailscalePath = FindTailscaleExe();
+        var tailscalePath = Tailscale.FindExecutable();
         if (tailscalePath is not null)
         {
             try

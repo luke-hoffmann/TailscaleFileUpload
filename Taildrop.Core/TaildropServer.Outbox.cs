@@ -19,9 +19,13 @@ public sealed record PhoneFile(string Id, string Name, long Size, DateTimeOffset
 ///   (the clip long poll, GET /api/clips, also lists these files under "files")
 ///   GET    /api/outbox/{id}           the file, as a download; finishing it uses the file up -> 200 bytes
 ///   GET    /api/outbox/{id}/preview   a picture to show on the page (pictures only)        -> 200 image
-///   DELETE /api/outbox/{id}?how=done  phone is done with it (done|dismissed)               -> 200
+///   GET    /api/outbox/{id}/data      the file for the page itself to Share or Copy; does not use it up -> 200 bytes
+///   DELETE /api/outbox/{id}?how=shared  phone is done with it (shared|copied|done|dismissed) -> 200
 ///
-/// Same safety rules as clips: the Host check on every call, X-Taildrop on DELETE, and ids nobody can guess.
+/// Share and Copy are the main path on a secure (HTTPS) page: the page fetches /data, hands the file to the phone's
+/// share sheet or clipboard, then says how it went. Download is the fallback where a browser can do neither.
+///
+/// Same safety rules as clips: the Host check on every call, X-Taildrop on DELETE and /data, and ids nobody can guess.
 /// </summary>
 public sealed partial class TaildropServer
 {
@@ -105,8 +109,9 @@ public sealed partial class TaildropServer
         return file;
     }
 
-    /// <param name="how">"downloaded", "done" (the phone used it in place, e.g. copied a photo), "dismissed" or
-    /// "missing" (the file left this PC before the phone got it).</param>
+    /// <param name="how">"downloaded", "shared" (handed to an app through the phone's share sheet), "copied" (put on the
+    /// phone's clipboard), "done" (used in place, e.g. copied with touch and hold), "dismissed" or "missing" (the file
+    /// left this PC before the phone got it).</param>
     bool RemoveOffer(string id, string how, string by)
     {
         Offer offer;
@@ -159,22 +164,28 @@ public sealed partial class TaildropServer
         }
 
         var parts = rest.Trim('/').Split('/');
-        var preview = parts.Length == 2 && parts[1] == "preview";
-        if (parts.Length > 2 || (parts.Length == 2 && !preview) || !ClipIdPattern.IsMatch(parts[0]))
+        var view = parts.Length == 1 ? OfferView.Download
+            : parts.Length == 2 && parts[1] == "preview" ? OfferView.Preview
+            : parts.Length == 2 && parts[1] == "data" ? OfferView.Data
+            : (OfferView?)null;
+        if (view is null || !ClipIdPattern.IsMatch(parts[0]))
         {
             await JsonAsync(res, 404, new { error = "Not found" });
             return;
         }
         var id = parts[0];
 
-        if (req.Method == "DELETE" && !preview)
+        // Deleting, and fetching the bytes for the page's own Share and Copy, are only for Taildrop's page (a custom
+        // header is something a link or a form on another site can't add).
+        if ((req.Method == "DELETE" || view == OfferView.Data) && req.Headers["X-Taildrop"].Count == 0)
         {
-            if (req.Headers["X-Taildrop"].Count == 0)
-            {
-                await JsonAsync(res, 403, new { error = "Missing X-Taildrop header" });
-                return;
-            }
-            var how = req.Query["how"].ToString() == "done" ? "done" : "dismissed";
+            await JsonAsync(res, 403, new { error = "Missing X-Taildrop header" });
+            return;
+        }
+        if (req.Method == "DELETE" && view == OfferView.Download)
+        {
+            var asked = req.Query["how"].ToString();
+            var how = asked is "shared" or "copied" or "done" ? asked : "dismissed";
             var found = RemoveOffer(id, how, "phone");
             await JsonAsync(res, found ? 200 : 404, found ? new { ok = true } : new { error = "Already gone" });
             return;
@@ -187,15 +198,18 @@ public sealed partial class TaildropServer
 
         Offer? offer;
         lock (_clipLock) offer = _offers.FirstOrDefault(o => o.File.Id == id);
-        if (offer is null || (preview && (!offer.File.IsPicture || offer.File.Size > MaxPreviewBytes)))
+        if (offer is null || (view == OfferView.Preview && (!offer.File.IsPicture || offer.File.Size > MaxPreviewBytes)))
         {
             await JsonAsync(res, 404, new { error = "This file is no longer waiting for you." });
             return;
         }
-        await SendOfferAsync(context, offer, preview);
+        await SendOfferAsync(context, offer, view.Value);
     }
 
-    async Task SendOfferAsync(HttpContext context, Offer offer, bool preview)
+    /// <summary>How the phone asked for a file: to keep (a download uses it up), to look at, or to Share or Copy.</summary>
+    enum OfferView { Download, Preview, Data }
+
+    async Task SendOfferAsync(HttpContext context, Offer offer, OfferView view)
     {
         var res = context.Response;
         FileStream stream;
@@ -216,7 +230,7 @@ public sealed partial class TaildropServer
             res.ContentType = ContentTypeOf(offer.File.Name);
             res.ContentLength = stream.Length;
             res.Headers.CacheControl = "no-store"; // nothing is kept on the phone unless the user saves it
-            var disposition = new ContentDispositionHeaderValue(preview ? "inline" : "attachment");
+            var disposition = new ContentDispositionHeaderValue(view == OfferView.Preview ? "inline" : "attachment");
             disposition.SetHttpFileName(offer.File.Name);
             res.Headers.ContentDisposition = disposition.ToString();
             if (HttpMethods.IsHead(context.Request.Method)) return;
@@ -233,8 +247,9 @@ public sealed partial class TaildropServer
             }
         }
 
-        // A preview is only a look; a whole download is the phone taking the file.
-        if (!preview) RemoveOffer(offer.File.Id, "downloaded", "phone");
+        // A preview is only a look, and the page says itself when it has shared or copied a file; a whole download is
+        // the phone taking the file.
+        if (view == OfferView.Download) RemoveOffer(offer.File.Id, "downloaded", "phone");
     }
 
     static string ContentTypeOf(string name)

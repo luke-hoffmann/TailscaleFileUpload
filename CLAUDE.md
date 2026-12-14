@@ -1,5 +1,17 @@
 # Notes for Claude
 
+## The Taildrop paradigm (owner's rule for every feature)
+
+No saving files, no manual copy and paste. Anything that arrives (on the phone or the PC) is one tap away from where
+it's going: **tap to put it on the clipboard, or tap to share it straight into an app.** Never make "download it,
+then find it, then open it" the main path.
+
+- Phone: **Copy** and **Share** buttons (the iPhone's own share sheet, with the real file) come first. Download is
+  only a fallback for when a browser can't do either.
+- Copy and Share need a secure (HTTPS) page, so Taildrop publishes itself with `tailscale serve`; plain HTTP is
+  the fallback and the PC says how to turn HTTPS on.
+- New features follow the same rule; ask before adding any flow that ends in a saved file.
+
 ## Always hand back an exe
 
 The owner doesn't build on Windows. After any change to the app, before the final reply:
