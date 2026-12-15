@@ -129,8 +129,8 @@ function formatSpeed(bytesPerSecond) {
 
 // ---------- jobs ----------
 
-const FILE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v5h5"/></svg>';
-const PHOTO_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.7"/><path d="m4 18 5-5 4 4 3-3 4 4"/></svg>';
+export const FILE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v5h5"/></svg>';
+export const PHOTO_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.7"/><path d="m4 18 5-5 4 4 3-3 4 4"/></svg>';
 const CHEVRON = '<svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>';
 
 const jobs = [];
@@ -191,7 +191,7 @@ function percent(job) { return job.total ? Math.round((job.loaded / job.total) *
 function button(label, className, handler) {
   const element = document.createElement('button');
   element.type = 'button';
-  element.className = `row-btn ${className}`;
+  element.className = `btn btn-plain ${className}`;
   element.textContent = label;
   element.addEventListener('click', event => { event.stopPropagation(); handler(); });
   return element;
@@ -237,9 +237,9 @@ export function render(job) {
   const trailing = li.querySelector('.trailing');
   trailing.textContent = '';
   if (job.state === 'queued' || job.state === 'sending') {
-    if (job.kind === 'file') trailing.append(button('Cancel', 'quiet', () => cancel(job)));
+    if (job.kind === 'file') trailing.append(button('Cancel', 'btn-quiet', () => cancel(job)));
   } else if (job.state === 'failed') {
-    trailing.append(button('Retry', '', () => retry(job)), button('Remove', 'quiet', () => removeJob(job)));
+    trailing.append(button('Retry', '', () => retry(job)), button('Remove', 'btn-quiet', () => removeJob(job)));
   } else if (job.scan) {
     trailing.insertAdjacentHTML('beforeend', CHEVRON);
   }

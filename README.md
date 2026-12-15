@@ -3,11 +3,14 @@
 A tiny Tailscale-only path from your phone to a temporary inbox on your PC, packaged as a single portable `.exe`.
 Send photos and files, or **scan documents straight from the phone camera**: the page is found, flattened and
 arrives on the PC as a clean, full-resolution JPEG, or, for a stapled packet, all pages as **one PDF**. Nothing is
-saved on the phone.
+saved on the phone. **Links and text go both ways**, one time each: copy, press one button, paste on the other device.
+When you want to, the PC can also **send photos and files to the phone**.
 
 ## Use
 
 1. Copy `Taildrop.exe` to the computer (see [Get the exe](#get-the-exe)) and connect both the computer and phone to Tailscale.
+   Once per tailnet, turn on **HTTPS Certificates** (Tailscale admin console → DNS) so the phone gets one-tap
+   **Share** and **Copy** for things from the PC (see [HTTPS](#https)).
 2. Double-click `Taildrop.exe`. The window shows a QR code; scan it with the phone (or **Copy link**).
 3. On the phone, pick an action:
    - **Scan Document**: take a photo of a page or receipt. It lands in the inbox about a second later.
@@ -16,12 +19,65 @@ saved on the phone.
 4. On the PC, select files in the inbox and drag them into any Explorer folder, or use **Save selected** / **Save all**.
    Double-click opens a file, **F2** renames it, **Delete** removes it. As in Explorer, select several files and press
    **F2** to give them one name: they become `Trip (1).jpg`, `Trip (2).png`, ... in list order, each keeping its type.
+5. For a link or some text, see [Text & links](#text--links). To send files the other way, see
+   [PC → phone files](#pc--phone-files).
 
 Tip: in Safari use *Share → Add to Home Screen* so Taildrop is one tap away. To send a PDF or photo you already
 have open, without saving it first, add Taildrop to the iPhone's Share menu: see [Share from other apps](#share-from-other-apps).
 
 Everything lives in a temporary inbox until you drag or save copies somewhere permanent. Closing the desktop
 window stops the receiver and permanently deletes the inbox.
+
+## Text & links
+
+A one-time clipboard between the two devices, for the link or snippet you'd otherwise email to yourself.
+
+- **PC → phone:** copy a link or text on the PC, then click **Send clipboard** in Taildrop's **Share** card (or press
+  **Ctrl+V** in its window). It pops up at the top of the phone page by itself with a big **Copy** button, plus **Open** for a link.
+- **Phone → PC:** paste into **Text & Links** on the phone page and tap **Send**. It appears in the PC's **Share**
+  card with **Copy** (and **Open** for a link); double-clicking the row copies too.
+- **One time:** as soon as it is copied, opened or dismissed, on either side, it disappears from both screens. The
+  sender sees what happened ("Your phone copied it"). Clips are kept in memory only, never on disk, and are gone when
+  Taildrop closes.
+- Up to 100,000 characters. Copied files and pictures go as [PC → phone files](#pc--phone-files); from the phone,
+  use **Send Photos or Files**.
+- **Copy** works over plain `http` too. Reading the clipboard needs [HTTPS](#https): with it the phone page has a
+  **Paste** button; without it you paste with the text field's own **Paste** menu.
+
+## PC → phone files
+
+Phone → PC is the main path, so the phone page shows nothing from the PC until you send something.
+
+- **Send:** in the PC's **Share** card click **Send files…**, drop files anywhere on the Taildrop window, or copy
+  files or a picture (say, a screenshot) and press **Ctrl+V** / **Send clipboard**.
+- **Nothing to download:** a **From Your PC** card pops up at the top of the page. Tap **Share** and the iPhone's
+  own share sheet opens with the real file: Messages, Mail, WhatsApp, Notes, *Save to Files*, *Save Image*, any app.
+  For a photo, **Copy** puts the picture itself on the clipboard to paste anywhere.
+- Files up to 64 MB are fetched as soon as they arrive, so Share opens at once. A bigger one is fetched when you tap
+  (the button counts up); if that takes too long for Safari, the card says *Ready. Tap Share again.*
+- **Without HTTPS** (plain `http`) browsers allow neither, so it falls back: touch and hold a photo, then **Copy** or
+  **Share**, then tap **Done**; other files get **Download** (*Files › Downloads*). The PC window says how to turn
+  HTTPS on.
+- **One time:** once shared, copied, downloaded, done or dismissed it leaves both screens, and the PC says so
+  ("Your phone shared Lease.pdf"). Closing the share sheet without picking an app keeps it. **Cancel** on the PC
+  takes it back. Up to 50 can wait at once.
+- Files you pick or drop are sent from where they are, not copied; moving or deleting one takes it off the phone.
+  Pasted pictures are held in the temporary inbox's hidden `.outbox` folder and deleted once used up or on close.
+
+## HTTPS
+
+Share and Copy for files from the PC (and the phone's Paste button) need a secure `https` page. Tailscale gives your
+computer a real certificate for its tailnet name, once **HTTPS Certificates** is on for the tailnet:
+
+1. Open the Tailscale admin console → **DNS** (Taildrop's window links there: *One-tap Share: turn on HTTPS in
+   Tailscale ›* under the QR code).
+2. Under **HTTPS Certificates**, click **Enable HTTPS**. MagicDNS must be on too (it is by default).
+3. Restart Taildrop and scan the new QR code: it now reads `https://<your-computer>.<tailnet>.ts.net`.
+
+Taildrop then runs `tailscale serve` for as long as its window is open: the receiver listens on this computer only
+and Tailscale publishes it to your own tailnet (never the internet; Funnel is not used). The first visit after
+starting can take a few seconds while Tailscale fetches the certificate; Taildrop asks for it as soon as it starts.
+Without HTTPS everything else works as before over plain `http`.
 
 ## Scanning
 
@@ -92,7 +148,9 @@ header keeps other web pages open on the phone from dropping files into the inbo
 
 ## Get the exe
 
-Taildrop.exe is a self-contained build artifact and isn't committed to this repo. Build it yourself on Windows:
+Taildrop.exe is a self-contained build artifact and isn't committed to this repo. On Linux,
+`tools/build-exe.sh` cross-builds it and zips it to `dist/Taildrop.zip` (it fetches Microsoft's .NET 8 SDK on first
+run). Or build it yourself on Windows:
 
 ```powershell
 cd TaildropApp
@@ -106,7 +164,7 @@ includes OpenCV for scanning.
 ## Requirements
 
 - Windows 10 or 11, x64
-- Tailscale connected on both devices
+- Tailscale connected on both devices; for one-tap Share and Copy on the phone, [HTTPS](#https) on for the tailnet
 - The Microsoft Visual C++ Redistributable (x64) for scanning; most PCs already have it. If the phone shows
   *"Not available on this computer"* under Scan Document, installing it is the fix; sending files keeps working either way.
 
@@ -115,13 +173,28 @@ used nor needed.
 
 ## What it does
 
-- Listens only on this computer's Tailscale IPv4 address, never on Wi-Fi or the public internet.
+- With HTTPS: listens only on 127.0.0.1, published to your tailnet by `tailscale serve` while the window is open (the
+  serve process is tied to Taildrop, so it ends even if Taildrop crashes). Without: listens only on this computer's
+  Tailscale IPv4 address. Never on Wi-Fi or the public internet. Anyone on your
+  tailnet who opens the page can send files and see text waiting for the phone, just like your own phone can.
+- Answers clipboard and PC → phone file requests only when addressed by IP or Tailscale name, so a web page can't
+  use DNS tricks to read them. Only files you chose to send are served, never the inbox or anything else on the PC.
 - Streams file bytes straight to disk without buffering whole files in memory; interrupted uploads never appear as
   finished files (temporary `.part` files).
 - Never overwrites: same-named files get `(1)`, `(2)`, and so on.
 - Runs one desktop instance at a time.
 - Spawns a small watcher (the same exe in a hidden mode) that deletes the temporary inbox if the app is closed,
   force-killed or crashes.
+
+## Look and feel
+
+- Both screens follow the system's light or dark setting. The desktop window also follows Windows High Contrast and
+  switches the moment you change it.
+- Text meets WCAG AA contrast (4.5:1), control edges 3:1. Phone buttons are at least 44pt and text follows the
+  phone's text size; the scan look picker works with arrow keys and screen readers announce new clips.
+- Colours, type sizes and corner radii are design tokens: the CSS variables at the top of
+  `Taildrop.Core/Assets/styles.css`, and `TaildropApp/Theme.cs` for the desktop. Both use the same names
+  (accent, accent soft, secondary text, danger) and the same green and red.
 
 ## Project layout
 
@@ -139,13 +212,18 @@ used nor needed.
 ```bash
 dotnet test Taildrop.Core.Tests                                      # engine + server tests (Linux/macOS/Windows)
 dotnet run --project tools/DevHost                                     # phone page at http://127.0.0.1:8787
+dotnet run --project tools/DevHost -- --serve                          # ...and at https://<this computer>.ts.net for a phone
+                                                                       # type "send <text>", "copy", "list" to act as the PC's Share card,
+                                                                       # "file <path>", "unfile", "files" to offer a file to the phone
 
 # browser tests: needs Chromium (set PLAYWRIGHT_BROWSERS_PATH, or CHROMIUM_PATH to a Chromium binary, or let Playwright download one)
 TAILDROP_SAMPLES_DIR=/tmp/samples dotnet test Taildrop.Core.Tests --filter SamplePhotos
 dotnet build tools/DevHost && (cd tools/e2e && npm install) && SAMPLES=/tmp/samples node tools/e2e/phone.e2e.mjs
+# (CHROMIUM=/path/to/chrome uses an installed browser instead of Playwright's own)
 ```
 
-Building the WinForms project itself needs Windows (or a Microsoft .NET SDK with the Windows Desktop workload).
+Building the WinForms project itself needs Windows, or `tools/build-exe.sh` on Linux (Microsoft's .NET 8 SDK, which
+includes the Windows Desktop SDK; Ubuntu's own `dotnet` package doesn't).
 
 ## Third-party software
 

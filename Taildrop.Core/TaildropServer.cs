@@ -54,16 +54,24 @@ public sealed partial class TaildropServer : IAsyncDisposable
 
         _app = builder.Build();
         _app.Use(HandleRequestAsync);
+        if (_stopping.IsCancellationRequested) _stopping = new CancellationTokenSource();
 
         await _app.StartAsync();
+        var bound = _app.Urls.Select(url => new Uri(url.Replace("*", "localhost").Replace("+", "localhost"))).FirstOrDefault();
+        Port = bound?.Port ?? port;
     }
+
+    /// <summary>The port the server listens on (useful after starting on port 0, "any free port").</summary>
+    public int Port { get; private set; }
 
     public async Task StopAsync()
     {
         if (_app is null) return;
+        _stopping.Cancel(); // waiting clip requests answer now instead of holding up the shutdown
         await _app.StopAsync();
         await _app.DisposeAsync();
         _app = null;
+        ForgetOffers(); // files offered to the phone end with the receiver, like clips
     }
 
     public async ValueTask DisposeAsync()
@@ -101,6 +109,16 @@ public sealed partial class TaildropServer : IAsyncDisposable
             if (req.Path.StartsWithSegments("/api/scan", out var scanRest))
             {
                 await ScanAsync(context, scanRest.Value ?? "");
+                return;
+            }
+            if (req.Path.StartsWithSegments("/api/clips", out var clipsRest))
+            {
+                await ClipsAsync(context, clipsRest.Value ?? "");
+                return;
+            }
+            if (req.Path.StartsWithSegments("/api/outbox", out var outboxRest))
+            {
+                await OutboxAsync(context, outboxRest.Value ?? "");
                 return;
             }
             if (req.Path.StartsWithSegments("/api"))
@@ -303,7 +321,7 @@ public sealed partial class TaildropServer : IAsyncDisposable
         res.Headers["X-Content-Type-Options"] = "nosniff";
         res.Headers["X-Frame-Options"] = "DENY";
         res.Headers["Referrer-Policy"] = "no-referrer";
-        res.Headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'";
+        res.Headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'";
     }
 
     static async Task JsonAsync(HttpResponse res, int status, object body)

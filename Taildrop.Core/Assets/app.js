@@ -1,8 +1,9 @@
 // Home screen: the ways to send things to the PC, and the one-time "Share to Taildrop" setup. Everything else
-// lives in transfers.js (queue, list, connection) and scan.js (the scanner).
+// lives in transfers.js (queue, list, connection), scan.js (the scanner) and clips.js (text, links and files, both ways).
 
 import { connection, onConnectionChange, sendFiles } from './transfers.js';
 import { scanDocument, scanFromLibrary, scanToPdf } from './scan.js';
+import './clips.js';
 
 const $ = selector => document.querySelector(selector);
 const scan = $('#scan');

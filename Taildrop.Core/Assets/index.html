@@ -27,6 +27,12 @@
     </div>
 
     <main>
+      <section id="incoming" class="incoming" aria-labelledby="incoming-title" hidden>
+        <div class="section-head"><h2 id="incoming-title">From Your PC</h2><span id="incomingCount"></span></div>
+        <div id="incomingList" class="clip-cards"></div>
+      </section>
+      <p id="clipAnnounce" class="visually-hidden" role="status" aria-live="polite"></p>
+
       <section class="actions" aria-label="Send to your PC">
         <button id="scan" class="action primary" type="button">
           <span class="action-icon" aria-hidden="true">
@@ -46,7 +52,20 @@
           </span>
           <span class="action-text"><strong>Send Photos or Files</strong><small>Pick from your photo library or Files</small></span>
         </button>
-        <button id="library" class="text-button" type="button">Scan a photo from your library instead</button>
+        <button id="library" class="btn btn-plain btn-link btn-center" type="button">Scan a photo from your library instead</button>
+      </section>
+
+      <section class="clipboard" aria-labelledby="clipboard-title">
+        <div class="section-head"><h2 id="clipboard-title">Text &amp; Links</h2></div>
+        <form id="composer" class="composer" autocomplete="off">
+          <label for="clipText" class="visually-hidden">Text or link to send to your PC</label>
+          <textarea id="clipText" rows="1" placeholder="Paste a link or text" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="enter"></textarea>
+          <button id="clipPaste" class="btn btn-tinted composer-paste" type="button" hidden>Paste</button>
+          <button id="clipSend" class="btn btn-filled composer-send" type="submit" disabled>Send</button>
+        </form>
+        <p id="composerNote" class="composer-note" role="status"></p>
+        <ul id="outgoing" class="list" aria-label="Waiting on your PC" hidden></ul>
+        <p class="footnote clip-tip">From your PC: click <strong>Send files</strong> or <strong>Send clipboard</strong> in Taildrop and it shows up at the top of this page.</p>
       </section>
 
       <section id="transfers" class="transfers" aria-labelledby="transfers-title" hidden>
@@ -56,7 +75,7 @@
 
       <p id="empty" class="empty">Nothing sent yet. Scans and files you send show up here, and on your computer right away.</p>
       <p id="keepOpen" class="footnote" hidden>Keep this page open until everything says Sent.</p>
-      <p class="share-entry"><button id="shareSetup" class="text-button" type="button">Share to Taildrop from other apps</button></p>
+      <p class="share-entry"><button id="shareSetup" class="btn btn-plain btn-link btn-center" type="button">Share to Taildrop from other apps</button></p>
     </main>
   </div>
 
@@ -66,14 +85,14 @@
       <header class="navbar">
         <span class="nav-spacer"></span>
         <h2 id="shareTitle" class="nav-title" tabindex="-1">Share to Taildrop</h2>
-        <button id="shareDone" class="nav-btn strong" type="button">Done</button>
+        <button id="shareDone" class="btn btn-plain nav-btn strong" type="button">Done</button>
       </header>
       <div class="guide">
         <p class="lead">The iPhone only lists apps in the Share menu, so Taildrop gets there with a shortcut. Set it up once. Then tap <strong>Share</strong> in Photos, Files, Safari or Mail, pick <strong>Taildrop</strong>, and it lands on your PC.</p>
         <ol class="steps">
           <li>
             Open <strong>Shortcuts</strong>, tap <strong>+</strong>, and name the new shortcut <strong>Taildrop</strong>.
-            <a class="tool step-action" href="shortcuts://create-shortcut">Open Shortcuts</a>
+            <a class="btn btn-tinted step-action" href="shortcuts://create-shortcut">Open Shortcuts</a>
           </li>
           <li>Tap the shortcut’s name at the top (on older iOS, the <strong>ⓘ</strong> button), choose <strong>Details</strong>, and turn on <strong>Show in Share Sheet</strong>. Back in the editor, the first line reads <em>Receive … input from Share Sheet</em>: tap the input types and leave only <strong>Files</strong>, <strong>Images</strong>, <strong>Media</strong> and <strong>PDFs</strong>.</li>
           <li>Add the action <strong>Repeat with Each</strong>, repeating with each item in <strong>Shortcut Input</strong>.</li>
@@ -81,7 +100,7 @@
             Inside the repeat, add <strong>Get Contents of URL</strong>. Shortcuts puts a blue <strong>Repeat Item</strong> where the address goes: tap it, choose <strong>Clear</strong>, and paste this address so it is the only thing there:
             <span class="copy-row">
               <input id="shareUrl" type="text" readonly aria-label="Taildrop share address" autocomplete="off" spellcheck="false">
-              <button id="copyShareUrl" class="tool" type="button">Copy</button>
+              <button id="copyShareUrl" class="btn btn-tinted" type="button">Copy</button>
             </span>
             Tap <strong>Show More</strong> and set:
             <ul class="settings">
@@ -103,25 +122,25 @@
 
     <!-- Waiting for a (new) photo -->
     <section id="view-wait" class="view" hidden>
-      <header class="navbar"><button class="nav-btn" type="button" data-close>Close</button><span class="nav-title">Scan</span><span class="nav-spacer"></span></header>
+      <header class="navbar"><button class="btn btn-plain nav-btn" type="button" data-close>Close</button><span class="nav-title">Scan</span><span class="nav-spacer"></span></header>
       <div class="center-stack">
         <p id="waitTitle" class="big">Ready for the next photo</p>
-        <button id="takePhoto" class="action primary compact" type="button">Take Photo</button>
+        <button id="takePhoto" class="btn btn-filled btn-lg" type="button">Take Photo</button>
       </div>
     </section>
 
     <!-- Uploading / finding edges / error -->
     <section id="view-busy" class="view" hidden>
-      <header class="navbar"><button id="busyCancel" class="nav-btn" type="button">Cancel</button><span class="nav-title">Scan</span><span class="nav-spacer"></span></header>
+      <header class="navbar"><button id="busyCancel" class="btn btn-plain nav-btn" type="button">Cancel</button><span class="nav-title">Scan</span><span class="nav-spacer"></span></header>
       <div class="center-stack">
         <div id="busySpinner" class="spinner" aria-hidden="true"></div>
         <p id="busyTitle" class="big">Sending photo…</p>
         <p id="busyText" class="muted"></p>
         <div class="progress" id="busyProgress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
         <div id="busyActions" class="stack-buttons" hidden>
-          <button id="busyRetry" class="action primary compact" type="button">Try Again</button>
-          <button id="busyAsIs" class="action tinted compact" type="button">Send the Photo As-Is</button>
-          <button class="text-button" type="button" data-close>Close</button>
+          <button id="busyRetry" class="btn btn-filled btn-lg" type="button">Try Again</button>
+          <button id="busyAsIs" class="btn btn-tinted btn-lg" type="button">Send the Photo As-Is</button>
+          <button class="btn btn-plain btn-link btn-center" type="button" data-close>Close</button>
         </div>
       </div>
     </section>
@@ -129,9 +148,9 @@
     <!-- The scanned page -->
     <section id="view-result" class="view" hidden>
       <header class="navbar">
-        <button id="retake" class="nav-btn" type="button">Retake</button>
+        <button id="retake" class="btn btn-plain nav-btn" type="button">Retake</button>
         <span id="resultTitle" class="nav-title">Scan 1</span>
-        <button id="done" class="nav-btn strong" type="button">Done</button>
+        <button id="done" class="btn btn-plain nav-btn strong" type="button">Done</button>
       </header>
       <div class="stage">
         <img id="resultImage" alt="Preview of the scanned page" decoding="async">
@@ -140,41 +159,41 @@
       <p id="resultStatus" class="status-line" role="status"></p>
       <div class="controls">
         <div class="segmented" role="radiogroup" aria-label="Look of the scan">
-          <button type="button" role="radio" data-filter="auto" aria-checked="true">Auto</button>
-          <button type="button" role="radio" data-filter="gray" aria-checked="false">Gray</button>
-          <button type="button" role="radio" data-filter="bw" aria-checked="false">B&amp;W</button>
-          <button type="button" role="radio" data-filter="original" aria-checked="false">Original</button>
+          <button type="button" role="radio" data-filter="auto" aria-checked="true" tabindex="0">Auto</button>
+          <button type="button" role="radio" data-filter="gray" aria-checked="false" tabindex="-1">Gray</button>
+          <button type="button" role="radio" data-filter="bw" aria-checked="false" tabindex="-1">B&amp;W</button>
+          <button type="button" role="radio" data-filter="original" aria-checked="false" tabindex="-1">Original</button>
         </div>
         <div id="pager" class="tool-row" hidden>
-          <button id="pagePrev" class="tool" type="button">
+          <button id="pagePrev" class="btn btn-tinted" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
             <span>Previous</span>
           </button>
-          <button id="pageNext" class="tool" type="button">
+          <button id="pageNext" class="btn btn-tinted" type="button">
             <span>Next</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
           </button>
         </div>
         <div class="tool-row">
-          <button id="adjust" class="tool" type="button" aria-label="Adjust edges">
+          <button id="adjust" class="btn btn-tinted" type="button" aria-label="Adjust edges">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3v14a1 1 0 0 0 1 1h13M3 7h14a1 1 0 0 1 1 1v13"/></svg>
             Adjust
           </button>
-          <button id="rotate" class="tool" type="button">
+          <button id="rotate" class="btn btn-tinted" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5"/></svg>
             Rotate
           </button>
         </div>
-        <button id="nextPage" class="action primary compact" type="button">Scan Next Page</button>
+        <button id="nextPage" class="btn btn-filled btn-lg" type="button">Scan Next Page</button>
       </div>
     </section>
 
     <!-- Edge editor -->
     <section id="view-adjust" class="view" hidden>
       <header class="navbar">
-        <button id="adjustCancel" class="nav-btn" type="button">Cancel</button>
+        <button id="adjustCancel" class="btn btn-plain nav-btn" type="button">Cancel</button>
         <span class="nav-title">Adjust Edges</span>
-        <button id="adjustDone" class="nav-btn strong" type="button">Done</button>
+        <button id="adjustDone" class="btn btn-plain nav-btn strong" type="button">Done</button>
       </header>
       <p id="adjustHint" class="hint">Drag the round handles so the outline follows the paper’s edges, including any curls.</p>
       <div id="editor" class="stage editor">
@@ -186,8 +205,8 @@
       </div>
       <div class="controls">
         <div class="tool-row">
-          <button id="resetEdges" class="tool" type="button">Reset</button>
-          <button id="straightenEdges" class="tool" type="button">Straight Edges</button>
+          <button id="resetEdges" class="btn btn-tinted" type="button">Reset</button>
+          <button id="straightenEdges" class="btn btn-tinted" type="button">Straight Edges</button>
         </div>
       </div>
     </section>
