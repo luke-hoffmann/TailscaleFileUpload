@@ -1,13 +1,18 @@
 // Home screen: the ways to send things to the PC, and the one-time "Share to Taildrop" setup. Everything else
-// lives in transfers.js (queue, list, connection), scan.js (the scanner) and clips.js (text, links and files, both ways).
+// lives in transfers.js (queue, list, connection), scan.js (the photo scanner), live.js (the live camera scanner)
+// and clips.js (text, links and files, both ways).
 
 import { connection, onConnectionChange, sendFiles } from './transfers.js';
 import { scanDocument, scanFromLibrary, scanToPdf } from './scan.js';
+import { liveSupported, openLive } from './live.js';
 import './clips.js';
 
 const $ = selector => document.querySelector(selector);
 const scan = $('#scan');
 const scanHint = $('#scanHint');
+// On a secure (HTTPS) page the camera runs live in the page; over plain HTTP a photo is taken instead.
+const live = liveSupported();
+if (live) scanHint.textContent = 'Live camera: finds the page and sharpens it';
 const scanHintDefault = scanHint.textContent;
 const scanPdf = $('#scanPdf');
 const scanPdfHint = $('#scanPdfHint');
@@ -22,7 +27,7 @@ files.addEventListener('change', () => {
   sendFiles(chosen);
 });
 
-scan.addEventListener('click', scanDocument);
+scan.addEventListener('click', () => (live ? openLive() : scanDocument()));
 scanPdf.addEventListener('click', scanToPdf);
 library.addEventListener('click', scanFromLibrary);
 

@@ -3,7 +3,7 @@ using Taildrop.Core;
 
 // Usage: dotnet run --project tools/DevHost -- [--port 8787] [--inbox <folder>] [--serve]
 //   --serve  also publish it at https://<this computer>.ts.net with `tailscale serve`, like the desktop app does, so a
-//            phone on the tailnet gets Share and Copy (which need HTTPS). In a desktop browser, http://127.0.0.1
+//            phone on the tailnet gets the live camera, Share and Copy (which need HTTPS). In a desktop browser, http://127.0.0.1
 //            already counts as secure.
 // Stands in for the desktop window's clipboard while it runs; type a command and press Enter:
 //   send <text>     send <text> to the phone, like "Send clipboard to phone" (\n in the text is a line break)
@@ -36,7 +36,11 @@ if (serve)
     if (tailscale is null || status is null) Console.WriteLine("--serve: Tailscale isn't running on this computer.");
     else if (!status.HttpsEnabled || status.DnsName is null) Console.WriteLine("--serve: turn on HTTPS certificates for the tailnet (Tailscale admin console, DNS page) first.");
     else if ((published = await TailscaleServe.StartAsync(tailscale, status.DnsName, server.Port)) is null) Console.WriteLine("--serve: `tailscale serve` didn't start (ports 443, 8443 and 10000 all busy?).");
-    else Console.WriteLine($"Secure link for phones: {published.Url}");
+    else
+    {
+        server.PublicUrl = published.Url;
+        Console.WriteLine($"Secure link for phones: {published.Url}");
+    }
 }
 Console.WriteLine("Press Ctrl+C to stop. Commands: send <text> | copy | dismiss | list | file <path> | unfile | files");
 

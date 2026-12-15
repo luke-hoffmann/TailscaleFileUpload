@@ -1,19 +1,20 @@
 # Taildrop
 
 A tiny Tailscale-only path from your phone to a temporary inbox on your PC, packaged as a single portable `.exe`.
-Send photos and files, or **scan documents straight from the phone camera**: the page is found, flattened and
-arrives on the PC as a clean, full-resolution JPEG, or, for a stapled packet, all pages as **one PDF**. Nothing is
-saved on the phone. **Links and text go both ways**, one time each: copy, press one button, paste on the other device.
-When you want to, the PC can also **send photos and files to the phone**.
+Send photos and files, or **scan documents with the live camera**: point at a page and it is found, taken and
+sharpened from close-ups, and arrives on the PC as a clean, high-resolution JPEG, or, for a stapled packet, all
+pages as **one PDF**. Nothing is saved on the phone. **Links and text go both ways**, one time each: copy, press one
+button, paste on the other device. When you want to, the PC can also **send photos and files to the phone**.
 
 ## Use
 
 1. Copy `Taildrop.exe` to the computer (see [Get the exe](#get-the-exe)) and connect both the computer and phone to Tailscale.
-   Once per tailnet, turn on **HTTPS Certificates** (Tailscale admin console → DNS) so the phone gets one-tap
-   **Share** and **Copy** for things from the PC (see [HTTPS](#https)).
+   Once per tailnet, turn on **HTTPS Certificates** (Tailscale admin console → DNS) so the phone gets the live camera
+   and one-tap **Share** and **Copy** for things from the PC (see [HTTPS](#https)).
 2. Double-click `Taildrop.exe`. The window shows a QR code; scan it with the phone (or **Copy link**).
 3. On the phone, pick an action:
-   - **Scan Document**: take a photo of a page or receipt. It lands in the inbox about a second later.
+   - **Scan Document**: point the camera at a page (see [Live scanning](#live-scanning)). Without HTTPS it takes a
+     photo instead, which lands in the inbox about a second later.
    - **Scan to PDF**: photograph the pages one after another; they all go into a single PDF.
    - **Send Photos or Files**: pick anything from the photo library or Files, exactly as before.
 4. On the PC, select files in the inbox and drag them into any Explorer folder, or use **Save selected** / **Save all**.
@@ -66,11 +67,12 @@ Phone → PC is the main path, so the phone page shows nothing from the PC until
 
 ## HTTPS
 
-Share and Copy for files from the PC (and the phone's Paste button) need a secure `https` page. Tailscale gives your
-computer a real certificate for its tailnet name, once **HTTPS Certificates** is on for the tailnet:
+The live camera, Share and Copy for files from the PC, and the phone's Paste button need a secure `https` page.
+Tailscale gives your computer a real certificate for its tailnet name, once **HTTPS Certificates** is on for the
+tailnet:
 
-1. Open the Tailscale admin console → **DNS** (Taildrop's window links there: *One-tap Share: turn on HTTPS in
-   Tailscale ›* under the QR code).
+1. Open the Tailscale admin console → **DNS** (Taildrop's window links there: *Live camera and one-tap Share: turn on
+   HTTPS ›* under the QR code).
 2. Under **HTTPS Certificates**, click **Enable HTTPS**. MagicDNS must be on too (it is by default).
 3. Restart Taildrop and scan the new QR code: it now reads `https://<your-computer>.<tailnet>.ts.net`.
 
@@ -79,7 +81,27 @@ and Tailscale publishes it to your own tailnet (never the internet; Funnel is no
 starting can take a few seconds while Tailscale fetches the certificate; Taildrop asks for it as soon as it starts.
 Without HTTPS everything else works as before over plain `http`.
 
-## Scanning
+## Live scanning
+
+1. Point the phone at the page. A green outline follows the paper; hold still for a moment and the page is taken.
+2. The bottom panel shows a small map of the page and a **Detail** meter. Move the phone **closer** and sweep slowly
+   over the page: the amber areas on the map are where the print still needs more pixels, and they clear as you go.
+3. When every part of the page with print on it is sharp (about 300 dpi), the page finishes by itself, is saved to
+   the PC's inbox and shown. Tap **Finish** to stop early with what you have.
+4. Change the look (**Auto**, **Gray**, **B&W**, **Original**) or **Rotate** if you like, then **Looks Good**. The
+   camera never closed, so you're straight back to scanning: turn the page and it starts again. **Retake** removes
+   the page from the PC and lets you scan it again.
+
+How it works: the phone shows its own camera, so the picture never lags. Over one WebSocket the PC answers, a few
+times a second, where the page is in a small frame. Once the page is taken, every close-up is placed on the page by
+matching it against the first frame, then aligned to a fraction of a pixel. Wherever it saw the paper with more pixels
+(and not blurred by shake), it replaces what was there, matched to the page's brightness and feathered in so no seams
+show. A page already lying a few inches from the camera may be done straight away. The PC recognises a page it has
+just scanned, so it waits for you to turn to the next one.
+
+The live camera needs [HTTPS](#https); without it **Scan Document** takes a photo instead.
+
+## Photo scanning
 
 - The PC (not the phone) does the work: the phone uploads the original full-resolution photo, the PC finds the
   paper, removes perspective, evens out the lighting and saves the finished page. That is why it is fast, sharp and
@@ -102,7 +124,8 @@ Without HTTPS everything else works as before over plain `http`.
   B&W pages are stored as crisp 1-bit images. Every page keeps the same Auto / Gray / B&W / Original, Rotate,
   Adjust and Retake (a retaken page keeps its place); **Previous** and **Next** flip between pages. The PDF on
   the PC is rewritten after every change, so it is always complete. Tap the PDF in *Sent to PC* to add more pages.
-- Photos taken from the page's camera button are not added to your photo library.
+- Photos taken from the page's camera button are not added to your photo library, and live camera frames are never
+  stored anywhere except the finished pages in the PC's inbox.
 
 Tips for the best result: good light, the whole page in the frame, any contrasting surface behind it.
 
@@ -164,12 +187,13 @@ includes OpenCV for scanning.
 ## Requirements
 
 - Windows 10 or 11, x64
-- Tailscale connected on both devices; for one-tap Share and Copy on the phone, [HTTPS](#https) on for the tailnet
+- Tailscale connected on both devices; for the live camera and one-tap Share and Copy on the phone, [HTTPS](#https)
+  on for the tailnet (and Tailscale Serve allowed, which it is unless an admin has turned it off)
 - The Microsoft Visual C++ Redistributable (x64) for scanning; most PCs already have it. If the phone shows
   *"Not available on this computer"* under Scan Document, installing it is the fix; sending files keeps working either way.
 
-If Windows Firewall prompts for Taildrop, allow the Tailscale/private connection only. Tailscale Funnel is neither
-used nor needed.
+If Windows Firewall prompts for Taildrop, allow the Tailscale/private connection only. Tailscale Funnel (which would
+make a page public) is neither used nor needed.
 
 ## What it does
 
@@ -200,7 +224,7 @@ used nor needed.
 
 | Folder | What it is |
 |---|---|
-| `Taildrop.Core/` | The receiver (Kestrel HTTP server), the phone page (`Assets/`, embedded into the exe) and the scanning engine (`Scanning/`: page detection with a trained page ranker, edge tracing, flattening, clean-up, enhancement). Plain .NET 8, builds and tests on any OS. |
+| `Taildrop.Core/` | The receiver (Kestrel HTTP server, the live scanner's WebSocket in `TaildropServer.Live.cs`, `tailscale serve` in `Tailscale.cs`), the phone page (`Assets/`, embedded into the exe) and the scanning engine (`Scanning/`: page detection with a trained page ranker, edge tracing, flattening, clean-up, enhancement, and `DetailCanvas` for building a page from close-ups). Plain .NET 8, builds and tests on any OS. |
 | `TaildropApp/` | The Windows desktop window (WinForms) that hosts the receiver. |
 | `Taildrop.Core.Tests/` | Unit and integration tests, including synthetic photos of tilted, bent and curled pages. |
 | `tools/DevHost/` | Runs the real receiver and phone page on a laptop of any OS, for development. |
@@ -217,6 +241,7 @@ dotnet run --project tools/DevHost -- --serve                          # ...and 
                                                                        # "file <path>", "unfile", "files" to offer a file to the phone
 
 # browser tests: needs Chromium (set PLAYWRIGHT_BROWSERS_PATH, or CHROMIUM_PATH to a Chromium binary, or let Playwright download one)
+# SamplePhotos also writes live-camera.mjpeg, the fake camera the live scanner tests film
 TAILDROP_SAMPLES_DIR=/tmp/samples dotnet test Taildrop.Core.Tests --filter SamplePhotos
 dotnet build tools/DevHost && (cd tools/e2e && npm install) && SAMPLES=/tmp/samples node tools/e2e/phone.e2e.mjs
 # (CHROMIUM=/path/to/chrome uses an installed browser instead of Playwright's own)
@@ -224,6 +249,8 @@ dotnet build tools/DevHost && (cd tools/e2e && npm install) && SAMPLES=/tmp/samp
 
 Building the WinForms project itself needs Windows, or `tools/build-exe.sh` on Linux (Microsoft's .NET 8 SDK, which
 includes the Windows Desktop SDK; Ubuntu's own `dotnet` package doesn't).
+In a desktop browser, `http://127.0.0.1` counts as a secure page, so the live camera works with a webcam against
+DevHost without any HTTPS setup.
 
 ## Third-party software
 

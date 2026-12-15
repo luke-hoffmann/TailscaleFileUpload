@@ -487,9 +487,10 @@ sealed partial class MainForm : Form
             }
 
             // With HTTPS certificates on in the tailnet, the receiver listens on this computer only and `tailscale
-            // serve` publishes it at https://<this computer>.ts.net. Only a secure page may hand a file to the phone's
-            // share sheet or put a picture on its clipboard. Otherwise it listens on the Tailscale address over plain
-            // HTTP, as before, and the phone falls back to touch-and-hold and Download.
+            // serve` publishes it at https://<this computer>.ts.net. Only a secure page may open the phone's live
+            // camera, hand a file to its share sheet or put a picture on its clipboard. Otherwise it listens on the
+            // Tailscale address over plain HTTP, as before: the phone takes photos instead of the live camera and
+            // falls back to touch-and-hold and Download.
             try
             {
                 if (tailscale is not null && status is { HttpsEnabled: true, DnsName: { } dnsName })
@@ -520,6 +521,7 @@ sealed partial class MainForm : Form
             if (_serve is { } serve)
             {
                 _taildropUrl = serve.Url;
+                _server!.PublicUrl = serve.Url;
                 serve.Stopped += () =>
                 {
                     if (IsDisposed || !IsHandleCreated || _cleanupStarted) return;
@@ -618,8 +620,8 @@ sealed partial class MainForm : Form
         _statusDot.Halo = true;
         _statusLabel.Text = "Ready — keep this window open";
         _statusLabel.Fore(Tone.Accent);
-        // Over plain HTTP everything works, but the phone can't Share or Copy files in one tap; say how to get that.
-        _captionLabel.Text = secure ? "Scan with your phone's camera" : "One-tap Share: turn on HTTPS in Tailscale ›";
+        // Over plain HTTP everything works except the live camera and one-tap Share/Copy; say how to get them.
+        _captionLabel.Text = secure ? "Scan with your phone's camera" : "Live camera and one-tap Share: turn on HTTPS ›";
         _captionLabel.Cursor = secure ? Cursors.Default : Cursors.Hand;
         _captionLabel.Fore(secure ? Tone.Secondary : Tone.Accent);
         try

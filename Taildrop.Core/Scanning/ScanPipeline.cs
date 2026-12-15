@@ -67,6 +67,29 @@ public static class ScanPipeline
     public static ScanRender Render(Mat image, ScanOutline outline, ScanFilter filter, int rotateClockwise)
     {
         using var rotated = RenderPage(image, outline, filter, rotateClockwise);
+        return EncodeRender(rotated);
+    }
+
+    /// <summary>Renders an already flat page (a live scan built from many frames): look, rotation, encoding.</summary>
+    public static async Task<ScanRender> RenderFlatAsync(Mat flat, ScanFilter filter, int rotateClockwise, CancellationToken cancellationToken = default)
+    {
+        await Gate.WaitAsync(cancellationToken);
+        try
+        {
+            return await Task.Run(() =>
+            {
+                using var rotated = FinishPage(flat, filter, rotateClockwise);
+                return EncodeRender(rotated);
+            }, cancellationToken);
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
+    static ScanRender EncodeRender(Mat rotated)
+    {
 
         var jpeg = Encode(rotated, JpegQuality);
         using var preview = Resize(rotated, 900);
@@ -98,9 +121,18 @@ public static class ScanPipeline
     {
         using var flat = PageFlattener.Flatten(image, outline);
         EdgeCleaner.Clean(image, outline, flat);
+        return FinishPage(flat, filter, rotateClockwise);
+    }
+
+    /// <summary>Look and rotation for a flat page.</summary>
+    static Mat FinishPage(Mat flat, ScanFilter filter, int rotateClockwise)
+    {
         using var enhanced = ScanEnhancer.Apply(flat, filter);
         return Rotate(enhanced, rotateClockwise);
     }
+
+    /// <summary>Near-lossless JPEG of a flat page, kept so a live scan can be re-rendered with another look or rotation.</summary>
+    public static byte[] EncodeFlat(Mat flat) => Encode(flat, 95);
 
     /// <summary>A screen-sized JPEG of the photo for the "adjust edges" view (coordinates match the outline's).</summary>
     public static byte[] EncodeSource(Mat image, int longEdge = 1600)
