@@ -160,13 +160,15 @@ with this PC's address and a Copy button); in short, a new shortcut named Taildr
 receiving only Files, Images, Media and PDFs, and:
 
 1. **Repeat with Each** item in **Shortcut Input**
-2. inside it, **Get Contents of URL** `http://<this PC's Tailscale IP>:8787/api/share` (only the typed address: Shortcuts
+2. inside it, **Get Contents of URL** with this PC's share address (only the typed address: Shortcuts
    fills in **Repeat Item** there by itself, which fails with *couldn't convert from Rich Text to URL*; clear it): Method **POST**, header
    **X-Taildrop** = `1`, Request Body **Form** with a **File** field `file` = **Repeat Item**
 3. after the repeat, **Show Notification** "Sent to your PC"
 
-The address stays the same as long as the PC keeps its Tailscale IP. Like the phone page, it works while Taildrop is
-open on the PC. `/api/share` accepts any number of files per form and skips plain text fields; the `X-Taildrop`
+The share address is the phone page's own address plus `/api/share`: `https://<this PC>.<tailnet>.ts.net/api/share`
+with [HTTPS](#https) on, `http://<this PC's Tailscale IP>:8787/api/share` without. The setup guide shows the right
+one with a Copy button. Turning HTTPS on or off later changes it, so update the shortcut then. Like the phone page,
+it works while Taildrop is open on the PC. `/api/share` accepts any number of files per form and skips plain text fields; the `X-Taildrop`
 header keeps other web pages open on the phone from dropping files into the inbox.
 
 ## Get the exe
@@ -230,6 +232,7 @@ make a page public) is neither used nor needed.
 | `tools/DevHost/` | Runs the real receiver and phone page on a laptop of any OS, for development. |
 | `tools/e2e/` | Browser tests of the phone page in an iPhone-sized Chromium (Playwright). |
 | `tools/ScanBench/` | Scanner benchmark (synthetic 3D-paper photos, SmartDoc 2015) and the page-ranker training script. |
+| `Tracedrop/` | A separate app (picture to DXF/SVG/PDF tracer) kept here until it gets its own repository; see `Tracedrop/README.md`. Not part of Taildrop.exe. |
 
 ### Developing
 

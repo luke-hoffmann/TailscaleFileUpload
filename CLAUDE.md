@@ -28,11 +28,15 @@ Never commit the exe or the zip: `dist/` is gitignored.
 
 ```bash
 dotnet test Taildrop.Core.Tests
+TAILDROP_SAMPLES_DIR=/tmp/samples dotnet test Taildrop.Core.Tests --filter SamplePhotos   # sample photos + fake camera video
 dotnet build tools/DevHost && (cd tools/e2e && npm install) && node tools/e2e/phone.e2e.mjs
+dotnet test Tracedrop/Tracedrop.Core.Tests                                               # only if Tracedrop/ changed
 ```
 
 - Rebuild DevHost before the e2e run, or it serves stale phone assets.
+- Without the samples step most scan tests fail with ENOENT, and the live camera tests are skipped.
 - If Playwright can't find its browser, add `CHROMIUM=/opt/pw-browsers/chromium` (the cloud container's Chromium).
+- Ubuntu's `dotnet-sdk-8.0` is enough for the tests; only the exe needs `tools/build-exe.sh`.
 - Expect every step to pass.
 - The desktop app can't run here, so say what wasn't tried on a real PC.
 
