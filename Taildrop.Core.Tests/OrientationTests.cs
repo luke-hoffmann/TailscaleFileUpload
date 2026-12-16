@@ -126,12 +126,12 @@ public class OrientationTests
     {
         using var page = TextPage(HersheyFonts.HersheyScriptSimplex, seed: 5);
         using var sideways = Turned(page, 90);
-        var render = await ScanPipeline.RenderFlatAsync(sideways, ScanFilter.Auto, null);
+        var render = await ScanPipeline.RenderAsync(sideways, ScanOutline.FullFrame(), ScanFilter.Auto, null);
         Assert.Equal(270, render.Rotate);
         Assert.True(render.Height > render.Width, "back to portrait");
 
         // An explicit rotation is used as given.
-        var asked = await ScanPipeline.RenderFlatAsync(sideways, ScanFilter.Auto, 0);
+        var asked = await ScanPipeline.RenderAsync(sideways, ScanOutline.FullFrame(), ScanFilter.Auto, 0);
         Assert.Equal(0, asked.Rotate);
         Assert.True(asked.Width > asked.Height);
     }

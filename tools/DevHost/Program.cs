@@ -36,11 +36,7 @@ if (serve)
     if (tailscale is null || status is null) Console.WriteLine("--serve: Tailscale isn't running on this computer.");
     else if (!status.HttpsEnabled || status.DnsName is null) Console.WriteLine("--serve: turn on HTTPS certificates for the tailnet (Tailscale admin console, DNS page) first.");
     else if ((published = await TailscaleServe.StartAsync(tailscale, status.DnsName, server.Port)) is null) Console.WriteLine("--serve: `tailscale serve` didn't start (ports 443, 8443 and 10000 all busy?).");
-    else
-    {
-        server.PublicUrl = published.Url;
-        Console.WriteLine($"Secure link for phones: {published.Url}");
-    }
+    else Console.WriteLine($"Secure link for phones: {published.Url}");
 }
 Console.WriteLine("Press Ctrl+C to stop. Commands: send <text> | copy | dismiss | list | file <path> | unfile | files");
 

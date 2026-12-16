@@ -520,7 +520,6 @@ sealed partial class MainForm : Form
             if (_serve is { } serve)
             {
                 _taildropUrl = serve.Url;
-                _server!.PublicUrl = serve.Url;
                 serve.Stopped += () =>
                 {
                     if (IsDisposed || !IsHandleCreated || _cleanupStarted) return;

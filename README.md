@@ -206,7 +206,7 @@ make a page public) is neither used nor needed.
 
 | Folder | What it is |
 |---|---|
-| `Taildrop.Core/` | The receiver (Kestrel HTTP server, a live-camera scanner over a WebSocket in `TaildropServer.Live.cs` that the phone page doesn't use right now, `tailscale serve` in `Tailscale.cs`), the phone page (`Assets/`, embedded into the exe) and the scanning engine (`Scanning/`: page detection with a trained page ranker, edge tracing, flattening, clean-up, enhancement, and `DetailCanvas` for building a page from close-ups). Plain .NET 8, builds and tests on any OS. |
+| `Taildrop.Core/` | The receiver (Kestrel HTTP server, `tailscale serve` in `Tailscale.cs`), the phone page (`Assets/`, embedded into the exe) and the scanning engine (`Scanning/`: page detection with a trained page ranker, edge tracing, flattening, clean-up, enhancement, and turning pages upright in `PageOrientation.cs`). Plain .NET 8, builds and tests on any OS. |
 | `TaildropApp/` | The Windows desktop window (WinForms) that hosts the receiver. |
 | `Taildrop.Core.Tests/` | Unit and integration tests, including synthetic photos of tilted, bent and curled pages. |
 | `tools/DevHost/` | Runs the real receiver and phone page on a laptop of any OS, for development. |

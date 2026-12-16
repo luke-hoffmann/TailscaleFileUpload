@@ -28,7 +28,7 @@ Never commit the exe or the zip: `dist/` is gitignored.
 
 ```bash
 dotnet test Taildrop.Core.Tests
-TAILDROP_SAMPLES_DIR=/tmp/samples dotnet test Taildrop.Core.Tests --filter SamplePhotos   # sample photos + fake camera video
+TAILDROP_SAMPLES_DIR=/tmp/samples dotnet test Taildrop.Core.Tests --filter SamplePhotos   # sample photos
 dotnet build tools/DevHost && (cd tools/e2e && npm install) && node tools/e2e/phone.e2e.mjs
 dotnet test Tracedrop/Tracedrop.Core.Tests                                               # only if Tracedrop/ changed
 ```

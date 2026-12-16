@@ -1,7 +1,7 @@
 // Browser tests for the phone page, run against the real Taildrop server (tools/DevHost) in an iPhone-sized
 // Chromium. Prerequisites:
 //   dotnet build tools/DevHost
-//   TAILDROP_SAMPLES_DIR=/tmp/samples dotnet test Taildrop.Core.Tests --filter SamplePhotos   (photos and the fake camera video)
+//   TAILDROP_SAMPLES_DIR=/tmp/samples dotnet test Taildrop.Core.Tests --filter SamplePhotos   (sample photos)
 //   npm install --prefix tools/e2e && node tools/e2e/phone.e2e.mjs
 // Environment: SAMPLES (default /tmp/samples), SHOTS (screenshot folder, default /tmp/shots), PORT (default: random),
 // CHROMIUM or CHROMIUM_PATH (a Chromium to use instead of the one Playwright downloads).

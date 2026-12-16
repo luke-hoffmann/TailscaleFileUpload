@@ -53,7 +53,6 @@ public sealed partial class TaildropServer : IAsyncDisposable
         });
 
         _app = builder.Build();
-        _app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15) });
         _app.Use(HandleRequestAsync);
         if (_stopping.IsCancellationRequested) _stopping = new CancellationTokenSource();
 
@@ -64,12 +63,6 @@ public sealed partial class TaildropServer : IAsyncDisposable
 
     /// <summary>The port the server listens on (useful after starting on port 0, "any free port").</summary>
     public int Port { get; private set; }
-
-    /// <summary>
-    /// The address phones open when it differs from where the server listens: behind <c>tailscale serve</c>,
-    /// https://computer.tail1234.ts.net/. Pages from there may open the live scanner's WebSocket.
-    /// </summary>
-    public string? PublicUrl { get; set; }
 
     public async Task StopAsync()
     {
@@ -90,7 +83,7 @@ public sealed partial class TaildropServer : IAsyncDisposable
     {
         var req = context.Request;
         var res = context.Response;
-        SetSecurityHeaders(req, res);
+        SetSecurityHeaders(res);
         try
         {
             if (req.Method == "GET" && req.Path == "/api/health")
@@ -126,11 +119,6 @@ public sealed partial class TaildropServer : IAsyncDisposable
             if (req.Path.StartsWithSegments("/api/outbox", out var outboxRest))
             {
                 await OutboxAsync(context, outboxRest.Value ?? "");
-                return;
-            }
-            if (req.Path == "/api/live")
-            {
-                await LiveAsync(context);
                 return;
             }
             if (req.Path.StartsWithSegments("/api"))
@@ -329,19 +317,12 @@ public sealed partial class TaildropServer : IAsyncDisposable
         return Task.FromResult(fallback);
     }
 
-    static readonly Regex HostPattern = new(@"^[A-Za-z0-9.\-]+(:\d{1,5})?$", RegexOptions.Compiled);
-
-    void SetSecurityHeaders(HttpRequest req, HttpResponse res)
+    static void SetSecurityHeaders(HttpResponse res)
     {
         res.Headers["X-Content-Type-Options"] = "nosniff";
         res.Headers["X-Frame-Options"] = "DENY";
         res.Headers["Referrer-Policy"] = "no-referrer";
-        // The live scanner's WebSocket is same-host, but older Safari doesn't count ws:/wss: as 'self'; name it.
-        var hosts = new[] { req.Headers.Host.ToString(), PublicUrl is { } url && Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Authority : "" };
-        var socket = string.Concat(hosts.Where(host => HostPattern.IsMatch(host)).Distinct().Select(host => $" ws://{host} wss://{host}"));
-        res.Headers["Content-Security-Policy"] = $"default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'{socket}; media-src 'self' blob:";
-        // The camera is for this page only (it is off for any other origin by default; say so explicitly).
-        res.Headers["Permissions-Policy"] = "camera=(self), microphone=()";
+        res.Headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'";
     }
 
     static async Task JsonAsync(HttpResponse res, int status, object body)

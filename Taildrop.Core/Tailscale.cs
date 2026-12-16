@@ -85,7 +85,7 @@ public static class Tailscale
 /// Publishes a local server at https://&lt;this computer&gt;.ts.net, tailnet only, with a real certificate, by running
 /// <c>tailscale serve</c> in the foreground for as long as this object lives. Tailscale removes a foreground serve
 /// the moment its process ends, and on Windows that process is tied to ours (a kill-on-close job), so nothing is
-/// left behind even if Taildrop crashes. Phones need HTTPS for the live camera; the receiver itself stays on
+/// left behind even if Taildrop crashes. Phones need HTTPS for one-tap Copy and Share; the receiver itself stays on
 /// 127.0.0.1 and is never reachable any other way.
 /// </summary>
 public sealed class TailscaleServe : IAsyncDisposable
