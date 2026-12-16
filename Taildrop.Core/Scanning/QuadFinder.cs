@@ -97,12 +97,11 @@ static class QuadFinder
 
         using var lsd = LineSegmentDetector.Create(LineSegmentDetectorModes.RefineStd, 0.8, 0.6, 2.0, 22.5, 0, 0.7, 1024);
         lsd.Detect(enhanced, out Vec4f[] raw, out _, out _, out _);
-        if (UseSaturationLines)
+        // White paper on a light but tinted surface (wood, a pink desk) differs more in color than in brightness.
+        using (var saturation = new Mat())
+        using (var satEnhanced = new Mat())
         {
-            // White paper on a light but tinted surface (wood, a pink desk) differs more in color than in brightness.
-            using var saturation = new Mat();
             Cv2.GaussianBlur(evidence.Saturation, saturation, new Size(0, 0), SaturationBlur);
-            using var satEnhanced = new Mat();
             clahe.Apply(saturation, satEnhanced);
             lsd.Detect(satEnhanced, out Vec4f[] colorLines, out _, out _, out _);
             raw = raw.Concat(colorLines).ToArray();
@@ -155,12 +154,11 @@ static class QuadFinder
         return quads;
     }
 
-    internal static int LinePool = 26;
-    internal static bool UseSaturationLines = true;
-    internal static double SaturationBlur = 2.5;
+    internal const int LinePool = 26;
+    internal const double SaturationBlur = 2.5;
     /// <summary>Short pieces still count: a faint edge often comes out of the line detector broken up.</summary>
-    internal static double MinSegment = 0.015;
-    internal static double MaxGap = 0.08;
+    internal const double MinSegment = 0.015;
+    internal const double MaxGap = 0.08;
     [ThreadStatic] internal static List<(Point2d A, Point2d B)>? LastLines;
 
     /// <summary>Mean absolute brightness difference across the line (a few pixels either side).</summary>
@@ -258,7 +256,7 @@ static class QuadFinder
         return new Point2d(a.A.X + d1.X * t, a.A.Y + d1.Y * t);
     }
 
-    public static bool IsConvex(Point2d[] q)
+    static bool IsConvex(Point2d[] q)
     {
         var sign = 0;
         for (var i = 0; i < q.Length; i++)
@@ -484,8 +482,8 @@ static class QuadFinder
         return best;
     }
 
-    internal static double GrowMargin = 0.10;
-    internal static int BandPx = 4;
+    internal const double GrowMargin = 0.10;
+    internal const int BandPx = 4;
 
     internal static double Overlap(Point2d[] a, Point2d[] b)
     {
@@ -561,9 +559,9 @@ static class QuadFinder
         return interiorSides > 0;
     }
 
-    internal static double MarginLift = 4;
+    internal const double MarginLift = 4;
 
-    internal static double OnOutline = 0.025, FoldDepth = 0.10;
+    internal const double OnOutline = 0.025, FoldDepth = 0.10;
 
     static double OutlineDistance(Point2d p, Point2d[] outline)
     {
@@ -645,7 +643,7 @@ static class QuadFinder
         return true;
     }
 
-    internal static double BackgroundTolerance = 18, MaxBackground = 0.2;
+    internal const double BackgroundTolerance = 18, MaxBackground = 0.2;
 
     static double CornerAngle(Point2d previous, Point2d corner, Point2d next)
     {

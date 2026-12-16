@@ -19,6 +19,7 @@ public sealed record PdfPageRender(PdfPage Page, byte[] Preview, int Rotate);
 public static class ScanPipeline
 {
     const long MaxPixels = 120_000_000;
+    const int MinSide = 32;
     const int JpegQuality = 92;
     // OpenCV's IMWRITE_JPEG_SAMPLING_FACTOR (7) and IMWRITE_JPEG_SAMPLING_FACTOR_444 (0x111111); OpenCvSharp has no names for them.
     const ImwriteFlags JpegSamplingFactorFlag = (ImwriteFlags)7;
@@ -32,7 +33,10 @@ public static class ScanPipeline
     {
         if (data.Length < 16) throw new ScanException(400, "That photo is empty");
         if (IsHeic(data)) throw new ScanException(415, "HEIC photos aren't supported here. Take the photo with the Scan button, or share it as a JPEG.");
-        if (ImageProbe.TryGetSize(data, out var width, out var height) && (width * (long)height > MaxPixels || width > 30000 || height > 30000))
+        // Only formats whose size can be read before decoding: a few KB of WebP or TIFF can unpack to gigabytes.
+        if (!ImageProbe.TryGetSize(data, out var width, out var height))
+            throw new ScanException(415, "That doesn't look like a photo I can read. Scan a JPEG or PNG photo.");
+        if (width * (long)height > MaxPixels || width > 30000 || height > 30000)
             throw new ScanException(413, "That photo is too large to scan");
 
         Mat? image = null;
@@ -40,12 +44,13 @@ public static class ScanPipeline
         {
             image = Cv2.ImDecode(data, ImreadModes.Color);
             if (image.Empty()) throw new ScanException(415, "That doesn't look like a photo I can read");
+            if (Math.Min(image.Width, image.Height) < MinSide) throw new ScanException(415, "That picture is too small to scan");
             return image;
         }
-        catch (OpenCVException)
+        catch (Exception error) when (error is OpenCVException or ScanException)
         {
             image?.Dispose();
-            throw new ScanException(415, "That doesn't look like a photo I can read");
+            throw error as ScanException ?? new ScanException(415, "That doesn't look like a photo I can read");
         }
     }
 
@@ -71,14 +76,8 @@ public static class ScanPipeline
     public static ScanRender Render(Mat image, ScanOutline outline, ScanFilter filter, int? rotateClockwise)
     {
         using var rotated = RenderPage(image, outline, filter, rotateClockwise, out var rotate);
-        return EncodeRender(rotated, rotate);
-    }
-
-    static ScanRender EncodeRender(Mat rotated, int rotate)
-    {
-        var jpeg = Encode(rotated, JpegQuality);
         using var preview = Resize(rotated, 900);
-        return new ScanRender(jpeg, Encode(preview, 80), rotated.Width, rotated.Height, rotate);
+        return new ScanRender(Encode(rotated, JpegQuality), Encode(preview, 80), rotated.Width, rotated.Height, rotate);
     }
 
     /// <summary>Like <see cref="RenderAsync"/>, but lays the page out for a multi-page PDF.</summary>

@@ -382,17 +382,7 @@ sealed partial class MainForm
         return finalName;
     }
 
-    static string SanitizeFileName(string name)
-    {
-        var chars = name.Trim().Select(c => Array.IndexOf(InvalidNameChars, c) >= 0 ? '_' : c).ToArray();
-        var cleaned = new string(chars);
-        if (cleaned.Length > 180) cleaned = cleaned[..180];
-        cleaned = cleaned.TrimEnd('.', ' '); // Windows silently drops these, which could make two names collide
-        if (cleaned.Length == 0) return "";
-        if (cleaned.StartsWith(".taildrop-", StringComparison.Ordinal)) cleaned = "_" + cleaned; // reserved for in-flight uploads
-        if (ReservedNames.Contains(Path.GetFileNameWithoutExtension(cleaned))) cleaned = "_" + cleaned;
-        return cleaned;
-    }
+    static string SanitizeFileName(string name) => FileNames.Clean(name);   // the same rules as files from the phone
 
     #endregion
 
@@ -400,7 +390,7 @@ sealed partial class MainForm
 
     static IEnumerable<FileInfo> ReadInbox(string path) =>
         new DirectoryInfo(path).GetFiles() // top level only: the hidden .scans folder is a directory and never listed
-            .Where(f => !(f.Name.StartsWith(".taildrop-", StringComparison.Ordinal) && f.Name.EndsWith(".part", StringComparison.Ordinal)))
+            .Where(f => !(f.Name.StartsWith(FileNames.PartPrefix, StringComparison.Ordinal) && f.Name.EndsWith(".part", StringComparison.Ordinal)))
             .Where(f => (f.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0)
             .OrderByDescending(f => f.LastWriteTime);
 
@@ -560,7 +550,7 @@ sealed partial class MainForm
 
         var saved = new List<string>();
         string? failure = null;
-        await Task.Run(() =>
+        await (_saveTask = Task.Run(() =>
         {
             foreach (var (sourcePath, name) in sources)
             {
@@ -576,7 +566,7 @@ sealed partial class MainForm
                     failure ??= $"{name}: {ex.Message}";
                 }
             }
-        });
+        }));
 
         if (IsDisposed) return;
         _saving = false;

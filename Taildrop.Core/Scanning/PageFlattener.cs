@@ -135,7 +135,7 @@ public static class PageFlattener
     }
 
     /// <summary>Output size in pixels: true page proportions, at the photo's own (near-side) resolution, never upscaled.</summary>
-    internal static (int Width, int Height) OutputSize(Point2d[] corners, int imageWidth, int imageHeight)
+    static (int Width, int Height) OutputSize(Point2d[] corners, int imageWidth, int imageHeight)
     {
         double topLength = Geometry.Distance(corners[0], corners[1]);
         double rightLength = Geometry.Distance(corners[1], corners[2]);

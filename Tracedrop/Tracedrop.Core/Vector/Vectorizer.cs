@@ -28,9 +28,6 @@ public static class Vectorizer
         };
     }
 
-    public static VectorDrawing Build(Detection cleaned, TraceSettings s, CancellationToken cancel = default) =>
-        Fit(Extract(cleaned, s, cancel), cleaned.Width, cleaned.Height, s, cancel);
-
     /// <summary>Traces the cleaned detection into raw point paths (outer outlines first, then holes, then lines).</summary>
     public static List<RawPath> Extract(Detection cleaned, TraceSettings s, CancellationToken cancel = default)
     {

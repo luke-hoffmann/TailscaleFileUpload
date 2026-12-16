@@ -6,14 +6,14 @@ namespace Tracedrop.Core.Imaging;
 public static class Prepare
 {
     /// <summary>Scales the picture so its longest side is <paramref name="workingSize"/> (small pictures grow at most 4x, for smoother outlines).</summary>
-    public static Mat ToWorkingSize(Mat image, int workingSize, InterpolationFlags downscale = InterpolationFlags.Area)
+    public static Mat ToWorkingSize(Mat image, int workingSize)
     {
         var longest = Math.Max(image.Cols, image.Rows);
         var scale = Math.Min(4.0, workingSize / (double)longest);
         if (Math.Abs(scale - 1) < 0.01) return image.Clone();
         var size = new Size(Math.Max(1, (int)Math.Round(image.Cols * scale)), Math.Max(1, (int)Math.Round(image.Rows * scale)));
         var result = new Mat();
-        Cv2.Resize(image, result, size, 0, 0, scale < 1 ? downscale : InterpolationFlags.Cubic);
+        Cv2.Resize(image, result, size, 0, 0, scale < 1 ? InterpolationFlags.Area : InterpolationFlags.Cubic);
         return result;
     }
 

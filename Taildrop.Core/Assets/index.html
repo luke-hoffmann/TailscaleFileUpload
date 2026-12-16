@@ -60,8 +60,8 @@
         <form id="composer" class="composer" autocomplete="off">
           <label for="clipText" class="visually-hidden">Text or link to send to your PC</label>
           <textarea id="clipText" rows="1" placeholder="Paste a link or text" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="enter"></textarea>
-          <button id="clipPaste" class="btn btn-tinted composer-paste" type="button" hidden>Paste</button>
-          <button id="clipSend" class="btn btn-filled composer-send" type="submit" disabled>Send</button>
+          <button id="clipPaste" class="btn btn-tinted" type="button" hidden>Paste</button>
+          <button id="clipSend" class="btn btn-filled" type="submit" disabled>Send</button>
         </form>
         <p id="composerNote" class="composer-note" role="status"></p>
         <ul id="outgoing" class="list" aria-label="Waiting on your PC" hidden></ul>
@@ -69,8 +69,8 @@
       </section>
 
       <section id="transfers" class="transfers" aria-labelledby="transfers-title" hidden>
-        <div class="section-head"><h2 id="transfers-title">Sent to PC</h2><span id="summary"></span></div>
-        <ul id="queue" class="list" aria-live="polite"></ul>
+        <div class="section-head"><h2 id="transfers-title">Sent to PC</h2><span id="summary" role="status"></span></div>
+        <ul id="queue" class="list"></ul>
       </section>
 
       <p id="empty" class="empty">Nothing sent yet. Scans and files you send show up here, and on your computer right away.</p>

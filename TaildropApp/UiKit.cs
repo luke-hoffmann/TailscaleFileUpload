@@ -137,7 +137,7 @@ sealed class RoundedButton : Button
 {
     const int Inset = 3;
 
-    ButtonKind _kind;
+    readonly ButtonKind _kind;
     bool _hover;
     bool _mouseDown;
     bool _spaceDown;
@@ -146,20 +146,13 @@ sealed class RoundedButton : Button
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         _kind = kind;
-        Text = text;
-        AccessibleName = text;
+        Text = text;   // also its accessible name, which then follows every change of text ("Copied", "Try again")
         Font = UiFonts.Button;
         Cursor = Cursors.Hand;
         FlatStyle = FlatStyle.Flat;
         UseVisualStyleBackColor = false;
         Margin = Padding.Empty;
         Size = new Size(width, 46);
-    }
-
-    public ButtonKind Kind
-    {
-        get => _kind;
-        set { _kind = value; Invalidate(); }
     }
 
     (Color Fill, Color Text, Color Border) CurrentColors()

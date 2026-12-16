@@ -23,6 +23,7 @@ const MAX_LENGTH = 100_000;
 const COPIED_LINGER_MS = 900;      // "Copied" stays on the card this long before it folds away
 const FAREWELL_MS = 2600;          // "Copied on your PC" stays on an outgoing row this long
 const DOWNLOADED_LINGER_MS = 1800; // "Downloaded" stays on a file card this long
+const POLL_STALL_MS = 40_000;      // the PC answers a clips poll within 25 s; past this the connection is gone
 const MAX_PREVIEW_BYTES = 40 * 1024 * 1024; // the PC previews pictures up to this size
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -59,6 +60,7 @@ export async function copyText(text) {
   if (window.isSecureContext && navigator.clipboard?.writeText) {
     try { await navigator.clipboard.writeText(text); return true; } catch { /* fall back below */ }
   }
+  const focused = document.activeElement;
   const buffer = document.createElement('textarea');
   buffer.value = text;
   buffer.setAttribute('readonly', ''); // no keyboard
@@ -71,6 +73,7 @@ export async function copyText(text) {
   try { copied = document.execCommand('copy'); } catch { copied = false; }
   buffer.remove();
   document.getSelection()?.removeAllRanges();
+  if (focused instanceof HTMLElement && focused.isConnected) focused.focus({ preventScroll: true });
   return copied;
 }
 
@@ -200,6 +203,7 @@ function card(clip) {
     el.classList.add('used');
     copy.classList.add('done');
     copy.innerHTML = `${CHECK_ICON}<span>Copied</span>`;
+    announce('Copied');
     finish(clip.id, 'copied');
     setTimeout(() => forget(clip.id), COPIED_LINGER_MS);
   });
@@ -301,10 +305,13 @@ function load(state) {
   return state.loading;
 }
 
-// Smaller files are fetched one after another as they arrive, so they're ready before anyone taps Share.
+// Files are fetched one after another as they arrive (smaller files and pictures), so they're ready before anyone
+// taps Share, without ten photos downloading at once. The queue itself holds on to nothing.
 let prefetching = Promise.resolve();
 function prefetch(state) {
-  prefetching = prefetching.then(() => (state.card.isConnected ? load(state) : null)).catch(() => {});
+  const run = prefetching.then(() => (state.card.isConnected ? load(state) : null));
+  prefetching = run.then(() => {}, () => {});
+  return run;
 }
 
 /** The photo as a PNG, the one picture type every browser puts on the clipboard. */
@@ -496,8 +503,8 @@ function fileCard(file) {
     });
     if (share || copy) {
       // One fetch serves the preview, Copy and Share.
-      load(state).then(data => {
-        if (!el.isConnected) return; // gone already
+      prefetch(state).then(data => {
+        if (!data || !el.isConnected) return; // gone already
         state.url = URL.createObjectURL(data);
         image.src = state.url;
       }, () => { image.src = `/api/outbox/${file.id}/preview`; });
@@ -511,6 +518,7 @@ function fileCard(file) {
   el.release = () => { // the card is gone: let go of the bytes
     if (state.url) URL.revokeObjectURL(state.url);
     state.data = null;
+    state.loading = null;
     state.url = null;
   };
 
@@ -642,17 +650,22 @@ async function poll() {
       await new Promise(resolve => document.addEventListener('visibilitychange', resolve, { once: true }));
       continue;
     }
-    controller = new AbortController();
+    const request = controller = new AbortController();
+    // The PC answers within 25 s even with nothing new; a connection dropped without a word is given up on.
+    let stalled = false;
+    const watchdog = setTimeout(() => { stalled = true; request.abort(); }, POLL_STALL_MS);
     try {
-      const response = await fetch(`/api/clips?after=${version}`, { cache: 'no-store', signal: controller.signal });
+      const response = await fetch(`/api/clips?after=${version}`, { cache: 'no-store', signal: request.signal });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       apply(await response.json());
       failures = 0;
     } catch (error) {
-      if (error.name === 'AbortError') continue; // the page was hidden, or came back: ask again straight away
+      if (error.name === 'AbortError' && !stalled) continue; // the page was hidden, or came back: ask again straight away
       failures++;
       if (failures === 2) checkConnection();
       await new Promise(resolve => setTimeout(resolve, Math.min(15_000, 1000 * 2 ** Math.min(failures, 4))));
+    } finally {
+      clearTimeout(watchdog);
     }
   }
 }

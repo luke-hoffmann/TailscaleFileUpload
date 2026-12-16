@@ -18,6 +18,11 @@ static class Program
             return 0;
         }
 
+        // A mistake in one click shouldn't take the receiver down: say what happened and keep running.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) =>
+            MessageBox.Show($"Something went wrong, but Taildrop is still running.\n\n{e.Exception.Message}", "Taildrop",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
         Application.Run(new MainForm());
         return 0;
     }

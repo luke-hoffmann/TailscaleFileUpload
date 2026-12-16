@@ -1,9 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http;
-using OpenCvSharp;
 using Taildrop.Core.Scanning;
 
 namespace Taildrop.Core;
@@ -27,7 +25,6 @@ public sealed partial class TaildropServer
     const long MaxScanPhotoSize = 64L * 1024 * 1024;
     const long MaxScanUpdateSize = 64L * 1024;
     const int MaxScanSessions = 30;
-    static readonly Regex ScanIdPattern = new("^[a-f0-9]{32}$", RegexOptions.Compiled);
 
     sealed class ScanSession
     {
@@ -119,7 +116,7 @@ public sealed partial class TaildropServer
             return;
         }
 
-        if (parts.Length is 1 or 2 && ScanIdPattern.IsMatch(parts[0]))
+        if (parts.Length is 1 or 2 && IdPattern.IsMatch(parts[0]))
         {
             if (!_scans.TryGetValue(parts[0], out var session))
                 throw new UploadException(404, "That scan is no longer available");
@@ -133,7 +130,7 @@ public sealed partial class TaildropServer
                     await RemovePdfPageAsync(context, session, pdf);
                     return;
                 case (1, "DELETE"):
-                    DiscardScan(session, deleteInboxFile: true);
+                    await DiscardScanAsync(session, deleteInboxFile: true);
                     await JsonAsync(res, 200, new { ok = true });
                     return;
                 case (2, "GET") when parts[1] == "preview":
@@ -209,7 +206,7 @@ public sealed partial class TaildropServer
         await session.Gate.WaitAsync(ct);
         try
         {
-            if (!_scans.ContainsKey(session.Id)) throw new UploadException(404, "That scan is no longer available");
+            StillThere(session);
 
             var outline = session.Outline;
             if (update.Outline is not null)
@@ -223,18 +220,21 @@ public sealed partial class TaildropServer
             catch (IOException) { throw new UploadException(404, "That scan is no longer available"); }
 
             using var photo = ScanPipeline.Decode(original);
+            // The preview changes only once the file did, so a refused save (file open on the PC) shows the old page.
             if (session.Pdf is { } pdf)
             {
                 var page = await ScanPipeline.RenderPdfPageAsync(photo, outline, filter, rotate, ct);
-                await File.WriteAllBytesAsync(session.PreviewPath, page.Preview, ct);
+                StillThere(session);
                 await ReplacePdfPageAsync(pdf, session.Id, page.Page, ct);
+                await File.WriteAllBytesAsync(session.PreviewPath, page.Preview, CancellationToken.None);
                 ApplyRender(session, page.Page);
             }
             else
             {
                 var render = await ScanPipeline.RenderAsync(photo, outline, filter, rotate, ct);
-                await File.WriteAllBytesAsync(session.PreviewPath, render.Preview, ct);
+                StillThere(session);
                 session.FileName = await ReplaceInboxFileAsync(session.FileName, ScanFileStem(DateTime.Now) + ".jpg", render.Jpeg, ct);
+                await File.WriteAllBytesAsync(session.PreviewPath, render.Preview, CancellationToken.None);
                 ApplyRender(session, render);
             }
 
@@ -296,27 +296,8 @@ public sealed partial class TaildropServer
     /// <summary>Writes a brand-new scan file into the inbox under <paramref name="wanted"/> (made unique) and returns its name.</summary>
     async Task<string> WriteNewInboxFileAsync(string wanted, byte[] data, CancellationToken ct)
     {
-        var name = await ReserveAvailableNameAsync(wanted);
-        try
-        {
-            var finalPath = SafeInboxPath(name);
-            var temp = TempPartPath();
-            try
-            {
-                await File.WriteAllBytesAsync(temp, data, ct);
-                File.Move(temp, finalPath);
-            }
-            catch
-            {
-                try { File.Delete(temp); } catch { /* best effort */ }
-                throw;
-            }
-            return name;
-        }
-        finally
-        {
-            await ReleaseNameAsync(name);
-        }
+        using var body = new MemoryStream(data, writable: false);
+        return (await SaveToInboxAsync(wanted, body, ct)).Name;
     }
 
     /// <summary>
@@ -356,11 +337,26 @@ public sealed partial class TaildropServer
         }
     }
 
-    string TempPartPath() => Path.Combine(_inboxDir, $".taildrop-{Guid.NewGuid():N}.part");
+    /// <summary>For an edit: the scan was discarded meanwhile (its file deleted on the PC, say), so nothing is written.</summary>
+    void StillThere(ScanSession session)
+    {
+        if (!_scans.ContainsKey(session.Id)) throw new UploadException(404, "That scan is no longer available");
+    }
 
-    void DiscardScan(ScanSession session, bool deleteInboxFile = false)
+    /// <summary>Forgets a scan at once; its files go once any edit in progress has finished.</summary>
+    void DiscardScan(ScanSession session, bool deleteInboxFile = false) => _ = DiscardScanAsync(session, deleteInboxFile);
+
+    async Task DiscardScanAsync(ScanSession session, bool deleteInboxFile = false)
     {
         _scans.TryRemove(session.Id, out _);
+        await session.Gate.WaitAsync();
+        try { DeleteScanFiles(session, deleteInboxFile); }
+        finally { session.Gate.Release(); }
+    }
+
+    /// <summary>The caller holds the scan's gate (or nobody else can have it).</summary>
+    void DeleteScanFiles(ScanSession session, bool deleteInboxFile)
+    {
         if (deleteInboxFile && session.FileName.Length > 0)
         {
             try { File.Delete(SafeInboxPath(session.FileName)); } catch { /* best effort */ }
@@ -368,15 +364,15 @@ public sealed partial class TaildropServer
         try { Directory.Delete(session.Directory, recursive: true); } catch { /* best effort */ }
     }
 
-    /// <summary>Keeps disk use bounded: only the most recent scans stay editable.</summary>
+    /// <summary>
+    /// Keeps disk use bounded: only the most recent single-page scans stay editable. Pages of a PDF are kept as
+    /// long as their PDF is (see <see cref="EvictOldPdfs"/>), so a long PDF never loses its first pages.
+    /// </summary>
     void EvictOldScans()
     {
-        while (_scans.Count > MaxScanSessions)
-        {
-            var oldest = _scans.Values.OrderBy(s => s.Created).First();
-            _scans.TryRemove(oldest.Id, out _);
-            try { Directory.Delete(oldest.Directory, recursive: true); } catch { /* best effort */ }
-        }
+        var singles = _scans.Values.Where(s => s.Pdf is null).OrderBy(s => s.Created).ToList();
+        foreach (var oldest in singles.Take(Math.Max(0, singles.Count - MaxScanSessions)))
+            DiscardScan(oldest);
     }
 
     static async Task<byte[]> ReadBodyAsync(HttpRequest req, long maxBytes, string tooLargeMessage, CancellationToken ct)

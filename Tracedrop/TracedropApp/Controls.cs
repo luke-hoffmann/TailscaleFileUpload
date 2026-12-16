@@ -224,9 +224,6 @@ sealed class Segmented : Control
 
     public string? Label { get; }
 
-    /// <summary>Per-option tooltips shown under the control's hint area (optional).</summary>
-    public string[]? Descriptions { get; set; }
-
     public event EventHandler? SelectedIndexChanged;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]

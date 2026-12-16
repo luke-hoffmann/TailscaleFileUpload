@@ -117,8 +117,8 @@ lands within ±0.6 mm. Portraits come out as continuous pen strokes rather than 
 
 ## Get the exe
 
-Every push builds `Tracedrop.exe` on GitHub Actions (**Actions → Build → Tracedrop** artifact), and
-`v*` tags attach it to a release. To build it yourself on Windows with the [.NET 8 SDK](https://dotnet.microsoft.com/download):
+Tracedrop lives inside the Taildrop repository for safekeeping, so its GitHub Actions workflow
+(`.github/workflows`) doesn't run here. To build it on Windows with the [.NET 8 SDK](https://dotnet.microsoft.com/download):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1

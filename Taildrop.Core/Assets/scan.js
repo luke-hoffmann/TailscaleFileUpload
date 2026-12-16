@@ -4,7 +4,7 @@
 // Scan to PDF works the same way, except that the pages go into one PDF (rewritten on the PC after every
 // change) instead of becoming a JPEG each.
 
-import { api, connection, removeJob, render, sendFiles, setScanOpener, startScan, updateScan } from './transfers.js';
+import { api, removeJob, render, sendFiles, setScanOpener, startScan, updateScan } from './transfers.js';
 import { OutlineEditor } from './editor.js';
 
 const $ = selector => document.querySelector(selector);
@@ -26,6 +26,7 @@ let pages = 0;           // pages scanned in this visit (for the "Scan 2" title)
 let current = null;      // { job, scan, busy } — the page on screen
 let lastFile = null;     // the photo being scanned, kept for "Try Again" / "Send As-Is"
 let pending = null;      // the in-flight scan request
+let opener = null;       // what had focus before the sheet opened, to return it there
 let pdf = null;          // the PDF being made: { id, job, pages: [scan, ...], insertAt }; null for one-JPEG-per-page scans
                          // (insertAt: where the next photo goes, so a retaken page keeps its place; null = at the end)
 
@@ -39,6 +40,7 @@ const editor = new OutlineEditor({
 // ---------- sheet and views ----------
 
 function openSheet() {
+  if (sheet.hidden) opener = document.activeElement;
   sheet.hidden = false;
   app.setAttribute('inert', '');
   document.body.style.overflow = 'hidden';
@@ -52,8 +54,9 @@ function closeSheet() {
   sheet.hidden = true;
   app.removeAttribute('inert');
   document.body.style.overflow = '';
+  if (opener?.isConnected) opener.focus({ preventScroll: true });
+  opener = null;
 }
-
 
 function show(name) {
   for (const [key, view] of Object.entries(views)) view.hidden = key !== name;
@@ -262,29 +265,37 @@ function setControlsEnabled(enabled) {
 /** Asks the PC to re-render the scan with a change, and refreshes the preview. Returns true on success. */
 async function applyChange(update) {
   if (!current || current.busy) return false;
-  current.busy = true;
+  // The sheet may be closed, or another page opened, before the PC answers: keep hold of this page and its PDF,
+  // and only touch the screen if it still shows them.
+  const target = current;
+  const doc = pdf;
+  const onScreen = () => current === target;
+  target.busy = true;
   setControlsEnabled(false);
   resultBusy.hidden = false;
   try {
-    const { data } = await api('PUT', `/api/scan/${current.scan.id}`, update);
-    if (pdf) {
-      const index = pdf.pages.findIndex(page => page.id === data.id);
-      if (index >= 0) pdf.pages[index] = data;
+    const { data } = await api('PUT', `/api/scan/${target.scan.id}`, update);
+    if (doc) {
+      const index = doc.pages.findIndex(page => page.id === data.id);
+      if (index >= 0) doc.pages[index] = data;
     }
-    current.scan = data;
-    updateScan(current.job, data);
+    target.scan = data;
+    updateScan(target.job, data);
+    if (!onScreen()) return true;
     markFilter(data.filter);
     setStatus(savedText(), 'ok');
     await setPreview(data.previewUrl);
     return true;
   } catch (error) {
-    markFilter(current.scan.filter);
-    setStatus(error.friendly, 'error');
-    resultBusy.hidden = true;
+    if (onScreen()) {
+      markFilter(target.scan.filter);
+      setStatus(error.friendly, 'error');
+      resultBusy.hidden = true;
+    }
     return false;
   } finally {
-    if (current) current.busy = false;
-    setControlsEnabled(true);
+    target.busy = false;
+    if (onScreen()) setControlsEnabled(true);
   }
 }
 
@@ -329,10 +340,21 @@ $('#retake').addEventListener('click', () => {
   if (discarded && pdf) {
     // The page leaves the PDF; the new photo goes into its place.
     const index = pdf.pages.findIndex(page => page.id === discarded.scan.id);
-    if (index >= 0) pdf.pages.splice(index, 1);
-    pdf.insertAt = index >= 0 ? index : null;
-    updatePdfRow(pdf);
-    api('DELETE', `/api/scan/${discarded.scan.id}`).catch(() => { /* already gone */ });
+    const doc = pdf;
+    if (index >= 0) doc.pages.splice(index, 1);
+    doc.insertAt = index >= 0 ? index : null;
+    updatePdfRow(doc);
+    api('DELETE', `/api/scan/${discarded.scan.id}`).catch(error => {
+      if (error.status === 404 || index < 0) return;   // already gone
+      // Still in the PDF on the PC (open in a viewer, or the PC unreachable): show it again, and add the new
+      // photo as another page rather than in its place.
+      doc.pages.splice(index, 0, discarded.scan);
+      doc.insertAt = null;
+      updatePdfRow(doc);
+      if (pdf === doc && !views.wait.hidden) {
+        $('#waitTitle').textContent = `The old page is still in the PDF (${error.friendly.replace(/\.$/, '')}). The new photo will be added as another page.`;
+      }
+    });
   } else if (discarded) {
     pages = Math.max(0, pages - 1);
     removeJob(discarded.job);
@@ -389,6 +411,3 @@ document.addEventListener('keydown', event => {
     if (!views.adjust.hidden) show('result'); else closeSheet();
   }
 });
-
-/** Whether scanning can be offered at all (the PC reports if its image engine failed to load). */
-export function scanAvailable() { return connection.scan; }

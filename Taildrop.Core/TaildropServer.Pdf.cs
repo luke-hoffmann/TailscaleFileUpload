@@ -43,7 +43,7 @@ public sealed partial class TaildropServer
     {
         var ct = context.RequestAborted;
         PdfSession? pdf = null;
-        if (target != "new" && (!ScanIdPattern.IsMatch(target) || !_pdfs.TryGetValue(target, out pdf)))
+        if (target != "new" && (!IdPattern.IsMatch(target) || !_pdfs.TryGetValue(target, out pdf)))
             throw new UploadException(404, "That PDF is no longer available. Tap Done and start a new one.");
         if (pdf is not null && pdf.Pages.Length >= MaxPdfPages)
             throw new UploadException(400, $"A PDF can have up to {MaxPdfPages} pages. Tap Done and start a new one.");
@@ -156,7 +156,8 @@ public sealed partial class TaildropServer
             {
                 pdf.Gate.Release();
             }
-            DiscardScan(session);
+            _scans.TryRemove(session.Id, out _);
+            DeleteScanFiles(session, deleteInboxFile: false);
         }
         finally
         {

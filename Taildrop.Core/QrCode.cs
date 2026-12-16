@@ -15,10 +15,4 @@ public static class QrCode
         var pngQr = new PngByteQRCode(data);
         return pngQr.GetGraphic(10, Dark, Light, drawQuietZones: true);
     }
-
-    public static string GenerateDataUrl(string address)
-    {
-        var bytes = GeneratePng(address);
-        return $"data:image/png;base64,{Convert.ToBase64String(bytes)}";
-    }
 }

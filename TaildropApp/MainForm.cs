@@ -1,9 +1,7 @@
 using System.Diagnostics;
-using System.Drawing.Drawing2D;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
-using System.Text.RegularExpressions;
 using Microsoft.Win32;
 using Taildrop.Core;
 
@@ -15,10 +13,6 @@ sealed partial class MainForm : Form
     const int NewFileTintMs = 3500;
     const int StatusClearMs = 20000;
 
-    static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
-    static readonly HashSet<string> ReservedNames = new(
-        new[] { "CON", "PRN", "AUX", "NUL" }.Concat(Enumerable.Range(1, 9).SelectMany(i => new[] { $"COM{i}", $"LPT{i}" })),
-        StringComparer.OrdinalIgnoreCase);
     static readonly HashSet<string> RiskyExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".pif", ".ps1", ".vbs", ".vbe", ".js", ".jse",
@@ -49,7 +43,11 @@ sealed partial class MainForm : Form
     readonly ToolStripMenuItem _removeItem = new("Remove from inbox") { ShortcutKeyDisplayString = "Del" };
     readonly ImageList _rowSizer = new() { ColorDepth = ColorDepth.Depth32Bit };
 
-    readonly System.Windows.Forms.Timer _inboxTimer = new() { Interval = 400 };
+    // The inbox is watched for changes (shown at once); the slow timer is a safety net for missed events and
+    // fades the "new" tint.
+    readonly System.Windows.Forms.Timer _inboxTimer = new() { Interval = 2000 };
+    readonly System.Windows.Forms.Timer _inboxSoon = new() { Interval = 120 };
+    FileSystemWatcher? _inboxWatcher;
     readonly System.Windows.Forms.Timer _copyTimer = new() { Interval = 1400 };
     readonly StatusLine _inboxStatus;
 
@@ -60,7 +58,7 @@ sealed partial class MainForm : Form
     TailscaleServe? _serve;
     CancellationTokenSource? _warmUp;
     bool _secure;
-    Process? _cleanupProcess;
+    bool _cleanupWatcherStarted;
     Bitmap? _qrBitmap;
     string? _taildropUrl;
     string? _inboxPath;
@@ -74,6 +72,8 @@ sealed partial class MainForm : Form
     bool _starting;
     bool _failed;
     bool _saving;
+    /// <summary>The save in progress, if any: closing waits for it, or the copy would be cut off half-written.</summary>
+    Task _saveTask = Task.CompletedTask;
     bool _editing;
     bool _rebuilding;
 
@@ -106,6 +106,7 @@ sealed partial class MainForm : Form
 
         _copyTimer.Tick += (_, _) => { _copyButton.Text = "Copy link"; _copyTimer.Stop(); };
         _inboxTimer.Tick += (_, _) => RefreshTemporaryInbox();
+        _inboxSoon.Tick += (_, _) => { _inboxSoon.Stop(); RefreshTemporaryInbox(); };
         _inboxStatus = new StatusLine(_resultLabel, "", StatusClearMs);
         _inboxStatus.Cleared += () => { _revealPath = null; _revealLink.Visible = false; };
         _clipStatus = new StatusLine(_clipHint, ClipHintDefault, ClipNoteMs);
@@ -169,6 +170,8 @@ sealed partial class MainForm : Form
         {
             SystemEvents.UserPreferenceChanged -= SystemEvents_UserPreferenceChanged; // a static event: would keep the form alive
             _inboxTimer.Dispose();
+            _inboxSoon.Dispose();
+            _inboxWatcher?.Dispose();
             _copyTimer.Dispose();
             _inboxStatus.Dispose();
             _clipStatus.Dispose();
@@ -411,6 +414,7 @@ sealed partial class MainForm : Form
             _inboxPath = NewTemporaryInbox();
             await StartTaildropAsync();
             RefreshTemporaryInbox();
+            WatchInbox();
             _inboxTimer.Start();
         }
         catch (Exception ex)
@@ -425,12 +429,46 @@ sealed partial class MainForm : Form
         _cleanupStarted = true;
         e.Cancel = true;
         _inboxTimer.Stop();
+        _inboxSoon.Stop();
+        if (_inboxWatcher is not null) _inboxWatcher.EnableRaisingEvents = false;
         _inboxStatus.Stop();
         _clipStatus.Stop();
         _clipTimer.Stop();
-        await StopTaildropAsync();
+        try
+        {
+            if (!_saveTask.IsCompleted) ShowStatus("Finishing the save before closing…", Tone.Secondary);
+            await _saveTask;
+            await StopTaildropAsync();
+        }
+        catch { /* closing anyway */ }
         RemoveTemporaryInbox();
         Close();
+    }
+
+    /// <summary>Refreshes the list moments after anything in the inbox changes (a burst of events is one refresh).</summary>
+    void WatchInbox()
+    {
+        if (_inboxPath is null) return;
+        try
+        {
+            _inboxWatcher = new FileSystemWatcher(_inboxPath)
+            {
+                IncludeSubdirectories = false,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.LastWrite,
+                SynchronizingObject = this
+            };
+            void Soon() { if (!_inboxSoon.Enabled) _inboxSoon.Start(); }
+            _inboxWatcher.Created += (_, _) => Soon();
+            _inboxWatcher.Changed += (_, _) => Soon();
+            _inboxWatcher.Deleted += (_, _) => Soon();
+            _inboxWatcher.Renamed += (_, _) => Soon();
+            _inboxWatcher.Error += (_, _) => Soon();   // too many changes at once: just look again
+            _inboxWatcher.EnableRaisingEvents = true;
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException)
+        {
+            _inboxTimer.Interval = 400;   // can't watch: look often instead
+        }
     }
 
     static string NewTemporaryInbox()
@@ -453,9 +491,13 @@ sealed partial class MainForm : Form
         _inboxPath = null;
     }
 
+    /// <summary>
+    /// A second copy of Taildrop that deletes the temporary inbox once this one ends, however it ends. If it can't
+    /// start (antivirus, say), the receiver still runs; the inbox is then only cleaned up on a normal close.
+    /// </summary>
     void StartCleanupWatcher(int ownerPid)
     {
-        var exePath = Process.GetCurrentProcess().MainModule?.FileName ?? Environment.ProcessPath!;
+        if (_cleanupWatcherStarted || Environment.ProcessPath is not { } exePath) return;
         var startInfo = new ProcessStartInfo
         {
             FileName = exePath,
@@ -466,7 +508,12 @@ sealed partial class MainForm : Form
         startInfo.ArgumentList.Add("--cleanup-watcher");
         startInfo.ArgumentList.Add(ownerPid.ToString());
         startInfo.ArgumentList.Add(_inboxPath!);
-        _cleanupProcess = Process.Start(startInfo);
+        try
+        {
+            using var watcher = Process.Start(startInfo);
+            _cleanupWatcherStarted = watcher is not null;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { /* see above */ }
     }
 
     async Task StartTaildropAsync()
@@ -479,7 +526,7 @@ sealed partial class MainForm : Form
 
             var tailscale = Tailscale.FindExecutable();
             var status = tailscale is null ? null : await Tailscale.GetStatusAsync(tailscale);
-            var tailscaleIp = status?.IPv4 ?? await Task.Run(GetTailscaleIPv4);
+            var tailscaleIp = status?.IPv4 ?? await Task.Run(TailscaleIPv4FromAdapters);
             if (tailscaleIp is null)
             {
                 SetErrorState("Connect Tailscale on this computer, then click Try again.");
@@ -506,16 +553,16 @@ sealed partial class MainForm : Form
                     _server.ClipsChanged += Server_ClipsChanged;
                     await _server.StartAsync(IPAddress.Parse(tailscaleIp), Port);
                 }
-                if (_cleanupProcess is null) StartCleanupWatcher(Environment.ProcessId);
             }
             catch (Exception ex)
             {
                 await StopTaildropAsync();
-                SetErrorState(ex.Message.Contains("already in use") || ex.Message.Contains("address")
-                    ? $"Port {Port} is busy or the receiver could not start. Close any other program using it, then click Try again."
-                    : ex.Message);
+                SetErrorState(_serve is null && ex.Message.Contains("already in use", StringComparison.OrdinalIgnoreCase)
+                    ? $"Port {Port} is busy. Close any other program using it, then click Try again."
+                    : $"The receiver could not start: {ex.Message}");
                 return;
             }
+            StartCleanupWatcher(Environment.ProcessId);
 
             if (_serve is { } serve)
             {
@@ -580,7 +627,7 @@ sealed partial class MainForm : Form
         _taildropUrl = null;
         if (_inboxPath is not null && Directory.Exists(_inboxPath))
         {
-            foreach (var file in Directory.EnumerateFiles(_inboxPath, ".taildrop-*.part"))
+            foreach (var file in Directory.EnumerateFiles(_inboxPath, FileNames.PartPrefix + "*.part"))
             {
                 try { File.Delete(file); } catch { /* best effort */ }
             }
@@ -697,7 +744,9 @@ sealed partial class MainForm : Form
     void ShowQrDialog()
     {
         if (_qrBitmap is null || _taildropUrl is null) return;
-        using var dialog = new QrDialog(_qrBitmap, _taildropUrl);
+        // Its own copy: the link can stop (and the window's QR code be freed) while the dialog is open.
+        using var image = new Bitmap(_qrBitmap);
+        using var dialog = new QrDialog(image, _taildropUrl);
         dialog.ShowDialog(this);
     }
 
@@ -708,11 +757,6 @@ sealed partial class MainForm : Form
     /// <summary>One status line under the inbox actions: replaces modal "done" dialogs. With a path it adds a "Show in folder" link.</summary>
     void ShowStatus(string text, Tone tone, string? revealPath = null)
     {
-        if (text.Length == 0)
-        {
-            _inboxStatus.Clear();
-            return;
-        }
         _inboxStatus.Show(revealPath is null ? text : text + "  ·", tone); // the link's left margin supplies the space after the dot
         _revealPath = revealPath;
         _revealLink.Visible = revealPath is not null;
@@ -748,35 +792,9 @@ sealed partial class MainForm : Form
         ShowStatus("Under HTTPS Certificates, click Enable HTTPS, then restart Taildrop.", Tone.Accent);
     }
 
-    static string? GetTailscaleIPv4()
+    /// <summary>When the Tailscale CLI can't say: this computer's address in Tailscale's range (100.64.0.0/10).</summary>
+    static string? TailscaleIPv4FromAdapters()
     {
-        var tailscalePath = Tailscale.FindExecutable();
-        if (tailscalePath is not null)
-        {
-            try
-            {
-                var startInfo = new ProcessStartInfo(tailscalePath)
-                {
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                startInfo.ArgumentList.Add("ip");
-                startInfo.ArgumentList.Add("-4");
-                using var process = Process.Start(startInfo);
-                if (process is not null)
-                {
-                    var output = process.StandardOutput.ReadToEnd();
-                    process.WaitForExit(3000);
-                    var firstLine = output.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0);
-                    if (firstLine is not null && Regex.IsMatch(firstLine, @"^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.\d{1,3}\.\d{1,3}$"))
-                        return firstLine;
-                }
-            }
-            catch { /* fall through to network interface scan */ }
-        }
-
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
         {
             if (nic.OperationalStatus != OperationalStatus.Up) continue;

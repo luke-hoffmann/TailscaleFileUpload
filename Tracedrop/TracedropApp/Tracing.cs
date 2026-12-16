@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using OpenCvSharp;
@@ -342,7 +341,4 @@ static class Format
         units == OutputUnits.Inches ? $"{value:0.###} in" : $"{value:0.#} mm";
 
     public static string Duration(TimeSpan t) => t.TotalSeconds >= 1 ? $"{t.TotalSeconds:0.0} s" : $"{t.TotalMilliseconds:0} ms";
-
-    [Conditional("DEBUG")]
-    public static void Log(string message) => Debug.WriteLine(message);
 }

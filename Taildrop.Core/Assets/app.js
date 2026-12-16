@@ -3,7 +3,7 @@
 
 import { connection, onConnectionChange, sendFiles } from './transfers.js';
 import { scanDocument, scanFromLibrary, scanToPdf } from './scan.js';
-import './clips.js';
+import { copyText } from './clips.js';
 
 const $ = selector => document.querySelector(selector);
 const scan = $('#scan');
@@ -62,13 +62,10 @@ $('#shareDone').addEventListener('click', closeShareSetup);
 document.addEventListener('keydown', event => { if (event.key === 'Escape' && !shareSheet.hidden) closeShareSetup(); });
 
 copyShareUrl.addEventListener('click', async () => {
-  // Select-and-copy works over plain http (this page); the Clipboard API only exists on HTTPS pages.
-  shareUrl.focus();
-  shareUrl.setSelectionRange(0, shareUrl.value.length);
-  let copied = false;
-  try { copied = document.execCommand('copy'); } catch { copied = false; }
-  if (!copied && navigator.clipboard) {
-    try { await navigator.clipboard.writeText(shareUrl.value); copied = true; } catch { /* left selected to copy by hand */ }
+  const copied = await copyText(shareUrl.value);
+  if (!copied) {   // left selected to copy by hand
+    shareUrl.focus();
+    shareUrl.setSelectionRange(0, shareUrl.value.length);
   }
   copyShareUrl.textContent = copied ? 'Copied' : 'Selected';
   setTimeout(() => { copyShareUrl.textContent = 'Copy'; }, 2000);

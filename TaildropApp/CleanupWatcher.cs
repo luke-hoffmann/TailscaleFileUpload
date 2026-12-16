@@ -26,7 +26,13 @@ static class CleanupWatcher
             return 2;
         }
 
-        while (OwnerIsRunning(ownerPid)) Thread.Sleep(250);
+        // Blocks without polling until the owner ends, however it ends.
+        try
+        {
+            using var owner = System.Diagnostics.Process.GetProcessById(ownerPid);
+            owner.WaitForExit();
+        }
+        catch { /* already gone */ }
 
         var deadline = Environment.TickCount64 + GiveUpAfterMs;
         var delay = 250;
@@ -59,18 +65,5 @@ static class CleanupWatcher
             }
         }
         catch { /* best effort */ }
-    }
-
-    static bool OwnerIsRunning(int pid)
-    {
-        try
-        {
-            using var process = System.Diagnostics.Process.GetProcessById(pid);
-            return !process.HasExited;
-        }
-        catch
-        {
-            return false;
-        }
     }
 }

@@ -73,9 +73,6 @@ public sealed class TraceJob : IDisposable
         _models = models;
     }
 
-    public int SourceWidth => _image.Width;
-    public int SourceHeight => _image.Height;
-
     /// <summary>The working-size picture (after scaling, before Prepare). Valid after the first Run.</summary>
     public Mat? Working => _working;
 
@@ -211,7 +208,7 @@ public sealed class TraceJob : IDisposable
                 var box = Cleanup.Extents(cleaned);
                 var longest = box is { } b ? Math.Max(b.Width, b.Height) : Math.Max(_working.Cols, _working.Rows);
                 _unitsPerPixel = s.OutputSize / Math.Max(1, longest);
-                _cleaned = Math.Abs(s.Offset) > 1e-9 ? Cleanup.Offset(cleaned, s.Offset / _unitsPerPixel) : Cleanup.Offset(cleaned, 0);
+                _cleaned = Cleanup.Offset(cleaned, Math.Abs(s.Offset) > 1e-9 ? s.Offset / _unitsPerPixel : 0);
                 _cleanKey = cleanKey;
             }
             Lap("clean");

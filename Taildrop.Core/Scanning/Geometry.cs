@@ -66,20 +66,6 @@ static class Geometry
         }
     }
 
-    /// <summary>Largest distance from any point to the straight line through the first and last point.</summary>
-    public static double MaxDeviationFromChord(IReadOnlyList<Point2d> run)
-    {
-        var a = run[0];
-        var b = run[^1];
-        var dx = b.X - a.X;
-        var dy = b.Y - a.Y;
-        var length = Math.Sqrt(dx * dx + dy * dy);
-        if (length < 1e-9) return 0;
-        double max = 0;
-        foreach (var p in run) max = Math.Max(max, Math.Abs((p.X - a.X) * dy - (p.Y - a.Y) * dx) / length);
-        return max;
-    }
-
     /// <summary>3x3 homography (row-major) mapping the four source points onto the four destination points.</summary>
     public static double[] Homography(Point2d[] source, Point2d[] destination)
     {

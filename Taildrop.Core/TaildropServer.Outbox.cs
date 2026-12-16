@@ -80,7 +80,7 @@ public sealed partial class TaildropServer
         if (data.Length > MaxDataBytes) throw new ArgumentException("Too large to send from the clipboard. Save it as a file first.");
         Directory.CreateDirectory(OutboxDir);
         var path = Path.Combine(OutboxDir, Guid.NewGuid().ToString("N"));
-        File.WriteAllBytes(path, data.ToArray());
+        using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write)) file.Write(data);   // no copy of up to 512 MB
         try
         {
             return AddOffer(SanitizeName(name), path, data.Length, owned: true);
@@ -157,18 +157,12 @@ public sealed partial class TaildropServer
         var req = context.Request;
         var res = context.Response;
 
-        if (!IsOwnHost(req.Host.Host))
-        {
-            await JsonAsync(res, 403, new { error = "Open Taildrop by this computer's address." });
-            return;
-        }
-
         var parts = rest.Trim('/').Split('/');
         var view = parts.Length == 1 ? OfferView.Download
             : parts.Length == 2 && parts[1] == "preview" ? OfferView.Preview
             : parts.Length == 2 && parts[1] == "data" ? OfferView.Data
             : (OfferView?)null;
-        if (view is null || !ClipIdPattern.IsMatch(parts[0]))
+        if (view is null || !IdPattern.IsMatch(parts[0]))
         {
             await JsonAsync(res, 404, new { error = "Not found" });
             return;

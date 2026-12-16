@@ -47,8 +47,7 @@ public sealed class ServerFixture : IAsyncLifetime
 public class ServerTests : IClassFixture<ServerFixture>
 {
     readonly ServerFixture _f;
-    readonly ITestOutputHelper _output;
-    public ServerTests(ServerFixture fixture, ITestOutputHelper output) { _f = fixture; _output = output; }
+    public ServerTests(ServerFixture fixture) { _f = fixture; }
 
     HttpRequestMessage Scan(HttpMethod method, string url, byte[]? body = null, string contentType = "image/jpeg", bool withHeader = true)
     {
@@ -453,5 +452,56 @@ public class ServerTests : IClassFixture<ServerFixture>
         Assert.Equal(HttpStatusCode.BadRequest, (await _f.Http.SendAsync(plain)).StatusCode);
 
         foreach (var s in scans) await _f.Http.SendAsync(Scan(HttpMethod.Delete, $"/api/scan/{s.GetProperty("id").GetString()}"));
+    }
+
+    async Task<HttpResponseMessage> Upload(string name, string? host = null)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, "/api/upload") { Content = new ByteArrayContent(Encoding.UTF8.GetBytes("x")) };
+        request.Headers.Add("X-File-Name", Uri.EscapeDataString(name));
+        if (host is not null) request.Headers.Host = host;
+        return await _f.Http.SendAsync(request);
+    }
+
+    [Theory]
+    [InlineData(".env")]
+    [InlineData("CON.txt")]
+    [InlineData(".taildrop-sneaky.part")]
+    public async Task AnyNameCanBeSentTwice(string name)
+    {
+        var first = await Upload(name);
+        var second = await Upload(name);
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, second.StatusCode);
+        var names = new[] { first, second }.Select(r => Parse(r.Content.ReadAsStringAsync().Result).GetProperty("name").GetString()!).ToList();
+        Assert.NotEqual(names[0], names[1]);
+        foreach (var saved in names)
+        {
+            Assert.False(saved.StartsWith(FileNames.PartPrefix, StringComparison.Ordinal), saved);
+            File.Delete(Path.Combine(_f.Inbox, saved));
+        }
+    }
+
+    [Fact]
+    public async Task VeryLongNames_KeepTheirExtension_AndCanBeSentTwice()
+    {
+        var name = new string('a', 300) + ".jpg";
+        var saved = new List<string>();
+        for (var i = 0; i < 2; i++)
+        {
+            var response = await Upload(name);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            saved.Add(Parse(await response.Content.ReadAsStringAsync()).GetProperty("name").GetString()!);
+        }
+        Assert.All(saved, n => Assert.True(n.Length <= FileNames.MaxLength && n.EndsWith(".jpg"), n));
+        Assert.EndsWith(" (1).jpg", saved[1]);
+        foreach (var n in saved) File.Delete(Path.Combine(_f.Inbox, n));
+    }
+
+    [Fact]
+    public async Task UploadsOnlyComeByThisComputersOwnNames()
+    {
+        var response = await Upload("rebound.txt", host: "evil.example.com");
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.False(File.Exists(Path.Combine(_f.Inbox, "rebound.txt")));
     }
 }

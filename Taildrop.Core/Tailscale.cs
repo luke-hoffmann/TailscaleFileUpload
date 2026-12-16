@@ -42,16 +42,25 @@ public static class Tailscale
     {
         try
         {
-            var start = new ProcessStartInfo(executable) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+            // stderr isn't redirected: unread, a chatty one could fill its pipe and stall the CLI.
+            var start = new ProcessStartInfo(executable) { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
             start.ArgumentList.Add("status");
             start.ArgumentList.Add("--json");
             using var process = Process.Start(start);
             if (process is null) return null;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(5));
-            var output = await process.StandardOutput.ReadToEndAsync(timeout.Token);
-            await process.WaitForExitAsync(timeout.Token);
-            return ParseStatus(output);
+            try
+            {
+                var output = await process.StandardOutput.ReadToEndAsync(timeout.Token);
+                await process.WaitForExitAsync(timeout.Token);
+                return ParseStatus(output);
+            }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(); } catch { /* already gone */ }   // a hung CLI is not left behind
+                throw;
+            }
         }
         catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {

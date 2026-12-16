@@ -1,6 +1,5 @@
 using System.Net;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http;
 
 namespace Taildrop.Core;
@@ -35,7 +34,6 @@ public sealed partial class TaildropServer
     const int MaxClips = 50;
     static readonly TimeSpan ClipWait = TimeSpan.FromSeconds(25);
     static readonly TimeSpan DoneMemory = TimeSpan.FromMinutes(2);
-    static readonly Regex ClipIdPattern = new("^[a-f0-9]{32}$", RegexOptions.Compiled);
     static readonly HashSet<string> ClipEndings = new(StringComparer.Ordinal) { "copied", "opened", "dismissed" };
 
     readonly object _clipLock = new();
@@ -146,12 +144,6 @@ public sealed partial class TaildropServer
         var req = context.Request;
         var res = context.Response;
 
-        if (!IsOwnHost(req.Host.Host))
-        {
-            await JsonAsync(res, 403, new { error = "Open Taildrop by this computer's address." });
-            return;
-        }
-
         if (rest is "" or "/")
         {
             if (req.Method == "GET") { await ListClipsAsync(context); return; }
@@ -161,7 +153,7 @@ public sealed partial class TaildropServer
         }
 
         var id = rest.TrimStart('/');
-        if (!ClipIdPattern.IsMatch(id))
+        if (!IdPattern.IsMatch(id))
         {
             await JsonAsync(res, 404, new { error = "Not found" });
             return;

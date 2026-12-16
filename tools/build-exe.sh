@@ -29,7 +29,8 @@ if ! has_desktop_sdk "$dotnet_root"; then
         | sort -V | awk '{last[$1]=$3} END{for (k in last) print last[k]}' \
         | while read -r file; do
             deb=$cache/debs/$(basename "$file")
-            [ -s "$deb" ] || curl -fsSL -o "$deb" "$feed/$file"
+            # Downloaded under a temporary name, so an interrupted download is never mistaken for a finished one.
+            [ -s "$deb" ] || { curl -fsSL -o "$deb.part" "$feed/$file" && mv "$deb.part" "$deb"; }
             dpkg-deb -x "$deb" "$cache/root"
         done
     has_desktop_sdk "$dotnet_root" || { echo "The downloaded SDK has no Windows Desktop SDK" >&2; exit 1; }

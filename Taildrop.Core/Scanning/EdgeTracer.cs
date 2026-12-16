@@ -161,7 +161,7 @@ static class EdgeTracer
         return points;
     }
 
-    internal static double EndFreedom = 0.02, MaxCornerShift = 0.04;
+    internal const double EndFreedom = 0.02, MaxCornerShift = 0.04;
 
     /// <summary>Line through the traced points 8-25% of the way in from one end (point, direction).</summary>
     static (Point2d P, Point2d D) EndLine(Point2d[] run, bool atStart)

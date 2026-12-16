@@ -180,10 +180,8 @@ static class Palette
     public static Color Surface => Current.Surface;
     public static Color Text => Current.Text;
     public static Color TextSecondary => Current.TextSecondary;
-    public static Color Accent => Current.Accent;
     public static Color AccentText => Current.AccentText;
     public static Color AccentSoft => Current.AccentSoft;
-    public static Color Danger => Current.Danger;
     public static Color Border => Current.Border;
     public static Color Separator => Current.Separator;
     public static Color Of(Tone tone) => Current.Of(tone);

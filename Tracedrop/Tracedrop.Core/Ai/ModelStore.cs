@@ -74,7 +74,7 @@ public sealed class ModelStore : IDisposable
         {
             try
             {
-                var gpu = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL };
+                using var gpu = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL };
                 // DirectML wants memory patterns off and sequential execution.
                 gpu.EnableMemoryPattern = false;
                 gpu.ExecutionMode = ExecutionMode.ORT_SEQUENTIAL;
@@ -89,7 +89,7 @@ public sealed class ModelStore : IDisposable
             }
         }
 
-        var cpu = new SessionOptions
+        using var cpu = new SessionOptions
         {
             // ENABLE_ALL adds CPU layout transforms (NCHWc) that, together with memory patterns, make the first
             // runs at every new picture size 3-4x slower (TEED at 1600 px, ORT 1.24: 5.1 s first run vs 1.3 s

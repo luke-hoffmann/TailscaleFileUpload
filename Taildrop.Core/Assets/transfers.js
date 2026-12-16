@@ -17,7 +17,7 @@ const banner = $('#banner');
 
 // ---------- requests ----------
 
-export class RequestError extends Error {
+class RequestError extends Error {
   /** @param {'network'|'timeout'|'abort'|'http'} kind */
   constructor(kind, status = 0, message = '') {
     super(message || kind);
@@ -39,7 +39,7 @@ export class RequestError extends Error {
  * rejects with a RequestError otherwise. The returned promise has an abort() method.
  * The watchdog restarts whenever bytes move, so slow-but-working transfers are never cut off.
  */
-export function request(method, url, { body = null, headers = {}, onUpload, onSent } = {}) {
+function request(method, url, { body = null, headers = {}, onUpload, onSent } = {}) {
   const xhr = new XMLHttpRequest();
   let timer = 0;
   let timedOut = false;
@@ -84,22 +84,34 @@ const connectionListeners = new Set();
 export function onConnectionChange(listener) { connectionListeners.add(listener); }
 
 function setConnection(online, scan = connection.scan) {
+  const state = online ? 'online' : 'offline';
+  if (connection.online === online && connection.scan === scan && pill.dataset.state === state) return;
   connection.online = online;
   connection.scan = scan;
-  pill.dataset.state = online ? 'online' : 'offline';
-  pillText.textContent = online ? 'Connected' : 'Not connected';
+  pill.dataset.state = state;
+  pillText.textContent = online ? 'Connected' : 'Not connected';   // the pill is aria-live: only on a change
   banner.hidden = online;
   connectionListeners.forEach(listener => listener(connection));
 }
 
+const HEALTH_TIMEOUT_MS = 8_000;
+let healthCheck = 0;
+
+/** Asks the PC if it is there. A newer check makes an older one's answer irrelevant; a silent PC counts as gone. */
 export async function checkConnection() {
+  const check = ++healthCheck;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+  let online = false;
+  let scan;
   try {
-    const response = await fetch('/api/health', { cache: 'no-store' });
+    const response = await fetch('/api/health', { cache: 'no-store', signal: controller.signal });
     const data = await response.json();
-    setConnection(response.ok, data.scan !== false);
-  } catch {
-    setConnection(false);
-  }
+    online = response.ok;
+    scan = data.scan !== false;
+  } catch { /* offline */ }
+  clearTimeout(timer);
+  if (check === healthCheck) setConnection(online, scan);
 }
 
 pill.addEventListener('click', () => {
@@ -233,15 +245,20 @@ export function render(job) {
   bar.firstElementChild.style.width = processing ? '' : `${job.state === 'queued' ? 0 : percent(job)}%`;
   li.setAttribute('aria-busy', String(showBar));
 
-  // trailing controls
+  // trailing controls: rebuilt only when they change, not on every progress tick (a button that is replaced
+  // under a finger or VoiceOver's focus loses the tap)
   const trailing = li.querySelector('.trailing');
-  trailing.textContent = '';
-  if (job.state === 'queued' || job.state === 'sending') {
-    if (job.kind === 'file') trailing.append(button('Cancel', 'btn-quiet', () => cancel(job)));
-  } else if (job.state === 'failed') {
-    trailing.append(button('Retry', '', () => retry(job)), button('Remove', 'btn-quiet', () => removeJob(job)));
-  } else if (job.scan) {
-    trailing.insertAdjacentHTML('beforeend', CHEVRON);
+  const controls = `${job.state}|${job.kind}|${!!job.scan}`;
+  if (trailing.dataset.controls !== controls) {
+    trailing.dataset.controls = controls;
+    trailing.textContent = '';
+    if (job.state === 'queued' || job.state === 'sending') {
+      if (job.kind === 'file') trailing.append(button('Cancel', 'btn-quiet', () => cancel(job)));
+    } else if (job.state === 'failed') {
+      trailing.append(button('Retry', '', () => retry(job)), button('Remove', 'btn-quiet', () => removeJob(job)));
+    } else if (job.scan) {
+      trailing.insertAdjacentHTML('beforeend', CHEVRON);
+    }
   }
 
   // tapping a finished scan reopens it
@@ -420,7 +437,7 @@ export function startScan(file, filter = 'auto', { pdf = null, onProgress, onPha
 }
 
 /** Marks the scan's row as finished and shows its (new) preview. */
-export function finishScan(job, scan) {
+function finishScan(job, scan) {
   job.scan = scan;
   job.name = scan.name;
   job.size = scan.size;
@@ -435,11 +452,6 @@ export function updateScan(job, scan) {
   job.scan = scan;
   job.name = scan.name;
   job.size = scan.size;
-  render(job);
-}
-
-export function setPhase(job, phase) {
-  job.phase = phase;
   render(job);
 }
 

@@ -30,7 +30,6 @@ static class UiFonts
     public static readonly Font Small = new("Segoe UI", 9f);
     public static readonly Font Caption = new("Segoe UI", 8.5f);
     public static readonly Font CaptionStrong = new("Segoe UI Semibold", 8f);
-    public static readonly Font Tile = new("Segoe UI Semibold", 7f);
     public static readonly Font Heading = new("Segoe UI Semibold", 12.5f);
     public static readonly Font Display = new("Segoe UI Semibold", 20f);
     public static readonly Font Button = new("Segoe UI Semibold", 10f);
@@ -71,56 +70,13 @@ static class UiKit
 
 static class Native
 {
-    const uint FLASHW_TRAY = 0x2;
-    const uint FLASHW_TIMERNOFG = 0xC;
-    const int LVM_GETEDITCONTROL = 0x1018;
-    const int EM_SETSEL = 0xB1;
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct FLASHWINFO
-    {
-        public uint cbSize;
-        public IntPtr hwnd;
-        public uint dwFlags;
-        public uint uCount;
-        public uint dwTimeout;
-    }
-
-    [DllImport("user32.dll")]
-    static extern bool FlashWindowEx(ref FLASHWINFO info);
-
-    [DllImport("user32.dll")]
-    static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
-
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
     static extern int SetWindowTheme(IntPtr hWnd, string subAppName, string? subIdList);
-
-    /// <summary>Highlights the taskbar button until the window comes to the foreground.</summary>
-    public static void FlashTaskbar(Form form)
-    {
-        if (!form.IsHandleCreated) return;
-        var info = new FLASHWINFO
-        {
-            cbSize = (uint)Marshal.SizeOf<FLASHWINFO>(),
-            hwnd = form.Handle,
-            dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG,
-            uCount = uint.MaxValue,
-            dwTimeout = 0
-        };
-        FlashWindowEx(ref info);
-    }
 
     /// <summary>Modern scroll bars for a list view.</summary>
     public static void UseExplorerTheme(IntPtr handle)
     {
         try { SetWindowTheme(handle, "Explorer", null); } catch { /* cosmetic only */ }
-    }
-
-    /// <summary>Selects the first <paramref name="length"/> characters of the list view's in-place label editor, if one is open.</summary>
-    public static void SelectInLabelEditor(IntPtr listViewHandle, int length)
-    {
-        var edit = SendMessage(listViewHandle, LVM_GETEDITCONTROL, IntPtr.Zero, IntPtr.Zero);
-        if (edit != IntPtr.Zero) SendMessage(edit, EM_SETSEL, IntPtr.Zero, (IntPtr)length);
     }
 }
 
@@ -136,7 +92,7 @@ sealed class RoundedButton : Button
     const int Radius = 10;
     const int Inset = 3;
 
-    ButtonKind _kind;
+    readonly ButtonKind _kind;
     bool _hover;
     bool _mouseDown;
     bool _spaceDown;
@@ -153,12 +109,6 @@ sealed class RoundedButton : Button
         UseVisualStyleBackColor = false;
         Margin = Padding.Empty;
         Size = new Size(width, 46);
-    }
-
-    public ButtonKind Kind
-    {
-        get => _kind;
-        set { _kind = value; Invalidate(); }
     }
 
     (Color Fill, Color Text, Color Border) CurrentColors()
