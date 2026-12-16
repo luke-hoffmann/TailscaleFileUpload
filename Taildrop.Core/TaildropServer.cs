@@ -1,40 +1,32 @@
 using System.Net;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Taildrop.Core.Scanning;
 
 namespace Taildrop.Core;
 
-sealed class UploadException : Exception
+/// <summary>A request the server turns down; the message is shown to the phone as is.</summary>
+sealed class UploadException(int statusCode, string message) : Exception(message)
 {
-    public int StatusCode { get; }
-    public string PublicMessage { get; }
-
-    public UploadException(int statusCode, string publicMessage) : base(publicMessage)
-    {
-        StatusCode = statusCode;
-        PublicMessage = publicMessage;
-    }
+    public int StatusCode { get; } = statusCode;
 }
 
 public sealed partial class TaildropServer : IAsyncDisposable
 {
-    const long MaxFileSize = 5L * 1024 * 1024 * 1024; // 5 GB
+    const long MaxFileSize = 5L * 1024 * 1024 * 1024;
+    const string MaxFileSizeText = "5 GB";
     static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    static readonly Regex InvalidChars = new(@"[<>:""/\\|?*\u0000-\u001F]", RegexOptions.Compiled);
-    static readonly Regex DotRun = new(@"\.\.+", RegexOptions.Compiled);
-    static readonly Regex TrailingDotsSpaces = new(@"[. ]+$", RegexOptions.Compiled);
+    /// <summary>Scan, clip and offer ids: 32 lowercase hex digits (a GUID "N").</summary>
+    static readonly Regex IdPattern = new("^[a-f0-9]{32}$", RegexOptions.Compiled);
 
     readonly string _inboxDir;
-    readonly HashSet<string> _reservedNames = new(StringComparer.Ordinal);
-    readonly SemaphoreSlim _reservationLock = new(1, 1);
+    /// <summary>Names handed to uploads still being written; Windows names ignore case, so these do too.</summary>
+    readonly HashSet<string> _reservedNames = new(StringComparer.OrdinalIgnoreCase);
     WebApplication? _app;
 
     public TaildropServer(string inboxDir)
@@ -44,6 +36,8 @@ public sealed partial class TaildropServer : IAsyncDisposable
 
     public async Task StartAsync(IPAddress address, int port)
     {
+        DeleteStaleScanFolders();
+
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrel(options =>
@@ -54,16 +48,36 @@ public sealed partial class TaildropServer : IAsyncDisposable
 
         _app = builder.Build();
         _app.Use(HandleRequestAsync);
+        if (_stopping.IsCancellationRequested) _stopping = new CancellationTokenSource();
 
         await _app.StartAsync();
+        var bound = _app.Urls.Select(url => new Uri(url.Replace("*", "localhost").Replace("+", "localhost"))).FirstOrDefault();
+        Port = bound?.Port ?? port;
     }
+
+    /// <summary>Scans are remembered in memory only: photos an earlier run kept for editing can never be used again.</summary>
+    void DeleteStaleScanFolders()
+    {
+        try
+        {
+            foreach (var folder in Directory.EnumerateDirectories(Path.Combine(_inboxDir, ".scans")))
+                if (!_scans.ContainsKey(Path.GetFileName(folder)))
+                    try { Directory.Delete(folder, recursive: true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { /* in use; next time */ }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { /* no scans yet */ }
+    }
+
+    /// <summary>The port the server listens on (useful after starting on port 0, "any free port").</summary>
+    public int Port { get; private set; }
 
     public async Task StopAsync()
     {
         if (_app is null) return;
+        _stopping.Cancel(); // waiting clip requests answer now instead of holding up the shutdown
         await _app.StopAsync();
         await _app.DisposeAsync();
         _app = null;
+        ForgetOffers(); // files offered to the phone end with the receiver, like clips
     }
 
     public async ValueTask DisposeAsync()
@@ -78,14 +92,16 @@ public sealed partial class TaildropServer : IAsyncDisposable
         SetSecurityHeaders(res);
         try
         {
+            // DNS rebinding: a web page elsewhere could point its own name at this computer. Every API call must
+            // come by an address that can only mean this computer.
+            if (req.Path.StartsWithSegments("/api") && !IsOwnHost(req.Host.Host))
+            {
+                await JsonAsync(res, 403, new { error = "Open Taildrop by this computer's address." });
+                return;
+            }
             if (req.Method == "GET" && req.Path == "/api/health")
             {
                 await JsonAsync(res, 200, new { ready = true, scan = ScanAvailable });
-                return;
-            }
-            if (req.Method == "GET" && req.Path == "/api/qr")
-            {
-                await GenerateQrAsync(req, res);
                 return;
             }
             if (req.Method == "POST" && req.Path == "/api/upload")
@@ -93,9 +109,24 @@ public sealed partial class TaildropServer : IAsyncDisposable
                 await UploadAsync(context);
                 return;
             }
+            if (req.Method == "POST" && req.Path == "/api/share")
+            {
+                await ShareAsync(context);
+                return;
+            }
             if (req.Path.StartsWithSegments("/api/scan", out var scanRest))
             {
                 await ScanAsync(context, scanRest.Value ?? "");
+                return;
+            }
+            if (req.Path.StartsWithSegments("/api/clips", out var clipsRest))
+            {
+                await ClipsAsync(context, clipsRest.Value ?? "");
+                return;
+            }
+            if (req.Path.StartsWithSegments("/api/outbox", out var outboxRest))
+            {
+                await OutboxAsync(context, outboxRest.Value ?? "");
                 return;
             }
             if (req.Path.StartsWithSegments("/api"))
@@ -110,14 +141,10 @@ public sealed partial class TaildropServer : IAsyncDisposable
             }
             await ServeStaticAsync(context);
         }
-        catch (UploadException error)
+        catch (Exception error) when (error is UploadException or ScanException)
         {
-            if (!res.HasStarted) await JsonAsync(res, error.StatusCode, new { error = error.PublicMessage });
-            else context.Abort();
-        }
-        catch (ScanException error)
-        {
-            if (!res.HasStarted) await JsonAsync(res, error.StatusCode, new { error = error.Message });
+            var status = error is UploadException upload ? upload.StatusCode : ((ScanException)error).StatusCode;
+            if (!res.HasStarted) await JsonAsync(res, status, new { error = error.Message });
             else context.Abort();
         }
         catch (Exception error) when (error is not OperationCanceledException)
@@ -126,14 +153,6 @@ public sealed partial class TaildropServer : IAsyncDisposable
             if (!res.HasStarted) await JsonAsync(res, 500, new { error = "Upload failed" });
             else context.Abort();
         }
-    }
-
-    async Task GenerateQrAsync(HttpRequest req, HttpResponse res)
-    {
-        var hostHeader = req.Headers.Host.ToString();
-        var address = $"http://{(string.IsNullOrEmpty(hostHeader) ? req.Host.ToString() : hostHeader)}";
-        var qr = QrCode.GenerateDataUrl(address);
-        await JsonAsync(res, 200, new { qr, url = address });
     }
 
     async Task UploadAsync(HttpContext context)
@@ -148,61 +167,70 @@ public sealed partial class TaildropServer : IAsyncDisposable
             return;
         }
 
-        var length = req.ContentLength;
-        if (length is not null && length < 0)
+        if (req.ContentLength > MaxFileSize)
         {
-            await JsonAsync(res, 400, new { error = "Invalid file size" });
-            return;
-        }
-        if (length is not null && length > MaxFileSize)
-        {
-            await JsonAsync(res, 413, new { error = $"File exceeds {FormatBytes(MaxFileSize)} limit" });
+            await JsonAsync(res, 413, new { error = $"File exceeds {MaxFileSizeText} limit" });
             return;
         }
 
-        var name = await ReserveAvailableNameAsync(SanitizeName(rawName));
-        string finalPath;
-        try
-        {
-            finalPath = SafeInboxPath(name);
-        }
-        catch
-        {
-            await ReleaseNameAsync(name);
-            await JsonAsync(res, 400, new { error = "Invalid file name" });
-            return;
-        }
+        var (name, size) = await SaveToInboxAsync(rawName, req.Body, context.RequestAborted);
+        await JsonAsync(res, 201, new { name, size });
+    }
 
-        var tempPath = Path.Combine(_inboxDir, $".taildrop-{Guid.NewGuid():N}.part");
-        long received = 0;
+    /// <summary>
+    /// Streams one file into the inbox under a safe name that never overwrites anything (same-named files get
+    /// "(1)", "(2)", ...). It only appears under that name once complete; until then it is a hidden .part file.
+    /// </summary>
+    async Task<(string Name, long Size)> SaveToInboxAsync(string rawName, Stream body, CancellationToken ct)
+    {
+        var name = ReserveAvailableName(SanitizeName(rawName));
         try
         {
-            await using (var fileStream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, useAsync: true))
+            var finalPath = SafeInboxPath(name);
+            var tempPath = TempPartPath();
+            long received = 0;
+            try
             {
-                var buffer = new byte[1024 * 1024];
-                int read;
-                while ((read = await req.Body.ReadAsync(buffer, 0, buffer.Length, context.RequestAborted)) > 0)
+                // Errors reading the body mean the upload broke off; errors writing are the PC's disk, and say so.
+                await using (var fileStream = OnDisk(() => new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, useAsync: true)))
                 {
-                    received += read;
-                    if (received > MaxFileSize)
-                        throw new UploadException(413, $"File exceeds {FormatBytes(MaxFileSize)} limit");
-                    await fileStream.WriteAsync(buffer, 0, read, context.RequestAborted);
+                    var buffer = new byte[1024 * 1024];
+                    int read;
+                    while ((read = await body.ReadAsync(buffer, 0, buffer.Length, ct)) > 0)
+                    {
+                        received += read;
+                        if (received > MaxFileSize)
+                            throw new UploadException(413, $"File exceeds {MaxFileSizeText} limit");
+                        try { await fileStream.WriteAsync(buffer.AsMemory(0, read), ct); }
+                        catch (IOException error) { throw DiskError(error); }
+                    }
+                    try { await fileStream.FlushAsync(ct); }
+                    catch (IOException error) { throw DiskError(error); }
                 }
-                await fileStream.FlushAsync(context.RequestAborted);
+                OnDisk(() => { File.Move(tempPath, finalPath); return 0; });
+                return (name, received);
             }
-            File.Move(tempPath, finalPath);
-            await JsonAsync(res, 201, new { name, size = received });
-        }
-        catch
-        {
-            try { File.Delete(tempPath); } catch { /* best effort */ }
-            throw;
+            catch
+            {
+                try { File.Delete(tempPath); } catch { /* best effort */ }
+                throw;
+            }
         }
         finally
         {
-            await ReleaseNameAsync(name);
+            ReleaseName(name);
         }
     }
+
+    static UploadException DiskError(IOException error) => new(500, $"The computer couldn't save the file: {error.Message}");
+
+    static T OnDisk<T>(Func<T> action)
+    {
+        try { return action(); }
+        catch (IOException error) { throw DiskError(error); }
+    }
+
+    string TempPartPath() => Path.Combine(_inboxDir, $"{FileNames.PartPrefix}{Guid.NewGuid():N}.part");
 
     async Task ServeStaticAsync(HttpContext context)
     {
@@ -228,64 +256,48 @@ public sealed partial class TaildropServer : IAsyncDisposable
         await res.Body.WriteAsync(bytes, context.RequestAborted);
     }
 
-    string SanitizeName(string name)
+    /// <summary>A safe inbox name for whatever the phone sent (never empty).</summary>
+    static string SanitizeName(string name)
     {
-        var cleaned = InvalidChars.Replace(name, "_");
-        cleaned = DotRun.Replace(cleaned, "_");
-        cleaned = TrailingDotsSpaces.Replace(cleaned, "");
-        cleaned = cleaned.Trim();
-        if (cleaned.Length > 180) cleaned = cleaned[..180];
-        return !string.IsNullOrEmpty(cleaned) && cleaned != "." && cleaned != ".."
-            ? cleaned
-            : $"upload-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
+        var cleaned = FileNames.Clean(name);
+        return cleaned.Length > 0 ? cleaned : $"upload-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
     }
 
+    /// <summary>The full path of an inbox file, refusing any name that isn't already safe.</summary>
     string SafeInboxPath(string name)
     {
-        if (name != SanitizeName(name)) throw new UploadException(400, "Invalid file name");
+        if (name.Length == 0 || name != FileNames.Clean(name)) throw new UploadException(400, "Invalid file name");
         var path = Path.GetFullPath(Path.Combine(_inboxDir, name));
-        var inboxWithSep = _inboxDir + Path.DirectorySeparatorChar;
-        if (!path.StartsWith(inboxWithSep, StringComparison.Ordinal)) throw new UploadException(400, "Invalid file name");
+        if (!path.StartsWith(_inboxDir + Path.DirectorySeparatorChar, StringComparison.Ordinal)) throw new UploadException(400, "Invalid file name");
         return path;
     }
 
-    async Task<string> ReserveAvailableNameAsync(string name)
+    /// <summary>
+    /// <paramref name="name"/>, or "name (1)", "name (2)", ... when taken by a file or by another upload in flight;
+    /// held for the caller until <see cref="ReleaseName"/>.
+    /// </summary>
+    string ReserveAvailableName(string name)
     {
-        await _reservationLock.WaitAsync();
-        try
+        lock (_reservedNames)
         {
-            return await AvailableNameAsync(name);
-        }
-        finally
-        {
-            _reservationLock.Release();
-        }
-    }
-
-    async Task ReleaseNameAsync(string name)
-    {
-        await _reservationLock.WaitAsync();
-        try { _reservedNames.Remove(name); }
-        finally { _reservationLock.Release(); }
-    }
-
-    Task<string> AvailableNameAsync(string name)
-    {
-        var extension = Path.GetExtension(name);
-        var stem = name[..(name.Length - extension.Length)];
-        for (var i = 0; i < 10000; i++)
-        {
-            var candidate = i == 0 ? name : $"{stem} ({i}){extension}";
-            if (_reservedNames.Contains(candidate)) continue;
-            if (!File.Exists(Path.Combine(_inboxDir, candidate)) && !Directory.Exists(Path.Combine(_inboxDir, candidate)))
+            for (var i = 0; i < 10000; i++)
             {
+                var candidate = i == 0 ? name : FileNames.Numbered(name, i);
+                if (_reservedNames.Contains(candidate)) continue;
+                var path = Path.Combine(_inboxDir, candidate);
+                if (File.Exists(path) || Directory.Exists(path)) continue;
                 _reservedNames.Add(candidate);
-                return Task.FromResult(candidate);
+                return candidate;
             }
+            var fallback = FileNames.Numbered(name, Random.Shared.Next(10000, int.MaxValue));
+            _reservedNames.Add(fallback);
+            return fallback;
         }
-        var fallback = $"{stem}-{Guid.NewGuid():N}{extension}";
-        _reservedNames.Add(fallback);
-        return Task.FromResult(fallback);
+    }
+
+    void ReleaseName(string name)
+    {
+        lock (_reservedNames) _reservedNames.Remove(name);
     }
 
     static void SetSecurityHeaders(HttpResponse res)
@@ -293,7 +305,7 @@ public sealed partial class TaildropServer : IAsyncDisposable
         res.Headers["X-Content-Type-Options"] = "nosniff";
         res.Headers["X-Frame-Options"] = "DENY";
         res.Headers["Referrer-Policy"] = "no-referrer";
-        res.Headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'";
+        res.Headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'";
     }
 
     static async Task JsonAsync(HttpResponse res, int status, object body)
@@ -311,14 +323,5 @@ public sealed partial class TaildropServer : IAsyncDisposable
         if (value.Count != 1 || value[0] is null) return "";
         try { return Uri.UnescapeDataString(value[0]!); }
         catch { return ""; }
-    }
-
-    static string FormatBytes(long bytes)
-    {
-        if (bytes <= 0) return "0 B";
-        string[] units = { "B", "KB", "MB", "GB", "TB" };
-        var i = Math.Min((int)Math.Floor(Math.Log(bytes) / Math.Log(1024)), units.Length - 1);
-        var value = bytes / Math.Pow(1024, i);
-        return i == 0 ? $"{value:F0} {units[i]}" : $"{value:F1} {units[i]}";
     }
 }

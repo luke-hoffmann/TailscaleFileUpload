@@ -7,8 +7,7 @@ sealed class QrDialog : Form
     {
         SuspendLayout();
         Text = "Scan to connect";
-        BackColor = Palette.Surface;
-        ForeColor = Palette.Ink;
+        this.Back(t => t.Surface).Fore(t => t.Text);
         Font = UiFonts.Body;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -40,11 +39,10 @@ sealed class QrDialog : Form
         {
             Text = "Tailscale must be connected on your phone.",
             Font = UiFonts.Small,
-            ForeColor = Palette.Muted,
             Dock = DockStyle.Bottom,
             Height = 28,
             TextAlign = ContentAlignment.MiddleCenter
-        };
+        }.Fore(Tone.Secondary);
         var done = new RoundedButton("Done", ButtonKind.Primary) { Dock = DockStyle.Bottom, DialogResult = DialogResult.OK };
 
         // Fill first, then the bottom stack (last added is laid out first, so Done ends up lowest).
@@ -60,6 +58,12 @@ sealed class QrDialog : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(440, 560);
         ResumeLayout(false);
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Native.UseDarkTitleBar(this, Palette.Current.IsDark);
     }
 
     protected override void OnLoad(EventArgs e)

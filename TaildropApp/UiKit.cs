@@ -3,25 +3,6 @@ using System.Runtime.InteropServices;
 
 namespace TaildropApp;
 
-static class Palette
-{
-    public static readonly Color Background = Color.FromArgb(246, 247, 244);
-    public static readonly Color Surface = Color.White;
-    public static readonly Color Ink = Color.FromArgb(25, 28, 24);
-    public static readonly Color Muted = Color.FromArgb(102, 110, 100);
-    public static readonly Color Green = Color.FromArgb(30, 106, 61);
-    public static readonly Color GreenPale = Color.FromArgb(224, 244, 231);
-    public static readonly Color Red = Color.FromArgb(168, 57, 47);
-
-    public static readonly Color Border = Color.FromArgb(222, 227, 219);
-    public static readonly Color ControlBorder = Color.FromArgb(205, 212, 202);
-    public static readonly Color Hover = Color.FromArgb(242, 245, 240);
-    public static readonly Color SelectionIdle = Color.FromArgb(214, 228, 219);
-    public static readonly Color DisabledFill = Color.FromArgb(232, 235, 230);
-    public static readonly Color DisabledText = Color.FromArgb(152, 160, 150);
-    public static readonly Color Placeholder = Color.FromArgb(240, 242, 238);
-}
-
 /// <summary>Shared fonts. Static on purpose: they live as long as the app, and controls never dispose a font they were handed.</summary>
 static class UiFonts
 {
@@ -95,6 +76,25 @@ static class Native
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
     static extern int SetWindowTheme(IntPtr hWnd, string subAppName, string? subIdList);
 
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+    const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
+
+    /// <summary>Dark or light title bar to match the theme (Windows 10 1809 and later; ignored elsewhere).</summary>
+    public static void UseDarkTitleBar(Form form, bool dark)
+    {
+        if (!form.IsHandleCreated) return;
+        try
+        {
+            var value = dark ? 1 : 0;
+            if (DwmSetWindowAttribute(form.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref value, sizeof(int)) != 0)
+                DwmSetWindowAttribute(form.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, ref value, sizeof(int));
+        }
+        catch { /* cosmetic only */ }
+    }
+
     /// <summary>Highlights the taskbar button until the window comes to the foreground.</summary>
     public static void FlashTaskbar(Form form)
     {
@@ -110,10 +110,12 @@ static class Native
         FlashWindowEx(ref info);
     }
 
-    /// <summary>Modern scroll bars for a list view.</summary>
-    public static void UseExplorerTheme(IntPtr handle)
+    /// <summary>Modern scroll bars (dark ones in the dark theme) for a list or scrolling panel.</summary>
+    public static void UseExplorerTheme(Control control)
     {
-        try { SetWindowTheme(handle, "Explorer", null); } catch { /* cosmetic only */ }
+        if (!control.IsHandleCreated) return;
+        try { SetWindowTheme(control.Handle, Palette.Current.IsDark && !Palette.Current.IsHighContrast ? "DarkMode_Explorer" : "Explorer", null); }
+        catch { /* cosmetic only */ }
     }
 
     /// <summary>Selects the first <paramref name="length"/> characters of the list view's in-place label editor, if one is open.</summary>
@@ -133,10 +135,9 @@ enum ButtonKind { Primary, Secondary, Plain }
 /// </summary>
 sealed class RoundedButton : Button
 {
-    const int Radius = 10;
     const int Inset = 3;
 
-    ButtonKind _kind;
+    readonly ButtonKind _kind;
     bool _hover;
     bool _mouseDown;
     bool _spaceDown;
@@ -145,8 +146,7 @@ sealed class RoundedButton : Button
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         _kind = kind;
-        Text = text;
-        AccessibleName = text;
+        Text = text;   // also its accessible name, which then follows every change of text ("Copied", "Try again")
         Font = UiFonts.Button;
         Cursor = Cursors.Hand;
         FlatStyle = FlatStyle.Flat;
@@ -155,36 +155,32 @@ sealed class RoundedButton : Button
         Size = new Size(width, 46);
     }
 
-    public ButtonKind Kind
-    {
-        get => _kind;
-        set { _kind = value; Invalidate(); }
-    }
-
     (Color Fill, Color Text, Color Border) CurrentColors()
     {
+        var t = Palette.Current;
         if (!Enabled)
         {
             return _kind == ButtonKind.Plain
-                ? (Palette.Surface, Palette.DisabledText, Palette.Border)
-                : (Palette.DisabledFill, Palette.DisabledText, Color.Transparent);
+                ? (t.Surface, t.DisabledText, t.Border)
+                : (t.DisabledFill, t.DisabledText, t.IsHighContrast ? t.DisabledText : Color.Transparent);
         }
 
         var down = _spaceDown || (_mouseDown && _hover);
+        var outline = _hover || down ? t.ControlBorderHover : t.ButtonOutline;
         return _kind switch
         {
             ButtonKind.Primary => (
-                down ? Color.FromArgb(20, 80, 44) : _hover ? Color.FromArgb(38, 124, 72) : Palette.Green,
-                Color.White,
-                Color.Transparent),
+                down ? t.AccentPressed : _hover ? t.AccentHover : t.Accent,
+                t.OnAccent,
+                t.IsHighContrast ? outline : Color.Transparent),
             ButtonKind.Secondary => (
-                down ? Color.FromArgb(184, 224, 199) : _hover ? Color.FromArgb(207, 236, 218) : Palette.GreenPale,
-                Palette.Green,
-                Color.Transparent),
+                down ? t.AccentSoftPressed : _hover ? t.AccentSoftHover : t.AccentSoft,
+                t.AccentText,
+                t.IsHighContrast ? outline : Color.Transparent),
             _ => (
-                down ? Color.FromArgb(231, 235, 228) : _hover ? Palette.Hover : Palette.Surface,
-                Palette.Ink,
-                _hover || down ? Color.FromArgb(178, 188, 175) : Palette.ControlBorder)
+                down ? t.Pressed : _hover ? t.Hover : t.Surface,
+                t.Text,
+                _hover || down ? t.ControlBorderHover : t.ControlBorder)
         };
     }
 
@@ -204,7 +200,7 @@ sealed class RoundedButton : Button
 
         var (fill, textColor, border) = CurrentColors();
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var path = UiKit.RoundedRect(shape, this.Px(Radius)))
+        using (var path = UiKit.RoundedRect(shape, this.Px(Corners.Button)))
         using (var brush = new SolidBrush(fill))
         {
             g.FillPath(brush, path);
@@ -219,8 +215,8 @@ sealed class RoundedButton : Button
         {
             var ringWidth = Math.Max(2f, this.Px(2));
             var ring = new RectangleF(ringWidth / 2, ringWidth / 2, Width - ringWidth, Height - ringWidth);
-            using var ringPath = UiKit.RoundedRect(ring, this.Px(Radius + Inset - 1));
-            using var ringPen = new Pen(Color.FromArgb(150, Palette.Green), ringWidth);
+            using var ringPath = UiKit.RoundedRect(ring, this.Px(Corners.Button + Inset - 1));
+            using var ringPen = new Pen(Palette.Current.FocusRing, ringWidth);
             g.DrawPath(ringPen, ringPath);
         }
         g.SmoothingMode = SmoothingMode.Default;
@@ -275,7 +271,7 @@ sealed class RoundedButton : Button
 /// <summary>Anti-aliased round status indicator, with an optional soft halo.</summary>
 sealed class StatusDot : Control
 {
-    Color _color = Palette.Muted;
+    Tone _tone = Tone.Secondary;
     bool _halo;
 
     public StatusDot()
@@ -286,10 +282,11 @@ sealed class StatusDot : Control
         Size = new Size(18, 18);
     }
 
-    public Color DotColor
+    /// <summary>Grey while starting, accent when ready, danger on an error; painted in the current theme's colour.</summary>
+    public Tone Tone
     {
-        get => _color;
-        set { _color = value; Invalidate(); }
+        get => _tone;
+        set { _tone = value; Invalidate(); }
     }
 
     public bool Halo
@@ -309,26 +306,25 @@ sealed class StatusDot : Control
         var cx = Width / 2f;
         var cy = Height / 2f;
         var dot = this.Px(10) / 2f;
-        if (_halo)
+        var color = Palette.Of(_tone);
+        if (_halo && !Palette.Current.IsHighContrast)
         {
             var halo = Math.Min(Math.Min(Width, Height) / 2f, dot + this.Px(4));
-            using var haloBrush = new SolidBrush(Color.FromArgb(54, _color));
+            using var haloBrush = new SolidBrush(Color.FromArgb(54, color));
             g.FillEllipse(haloBrush, cx - halo, cy - halo, halo * 2, halo * 2);
         }
-        using var brush = new SolidBrush(_color);
+        using var brush = new SolidBrush(color);
         g.FillEllipse(brush, cx - dot, cy - dot, dot * 2, dot * 2);
     }
 }
 
-/// <summary>White rounded surface with a hairline border. Children sit inside its Padding.</summary>
+/// <summary>Rounded surface with a hairline border. Children sit inside its Padding.</summary>
 sealed class CardPanel : Panel
 {
-    const int Radius = 14;
-
     public CardPanel()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        BackColor = Palette.Surface;
+        this.Back(t => t.Surface);
     }
 
     protected override void OnPaintBackground(PaintEventArgs e) => e.Graphics.Clear(UiKit.BackdropOf(this));
@@ -337,7 +333,7 @@ sealed class CardPanel : Panel
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using var path = UiKit.RoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), this.Px(Radius));
+        using var path = UiKit.RoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), this.Px(Corners.Card));
         using var brush = new SolidBrush(BackColor);
         using var pen = new Pen(Palette.Border);
         g.FillPath(brush, path);
@@ -347,7 +343,7 @@ sealed class CardPanel : Panel
 }
 
 /// <summary>
-/// Shows the QR code as a rounded white tile (largest square that fits, capped at <see cref="MaxSide"/>),
+/// Shows the QR code as a rounded white tile (white in every theme, for the camera) (largest square that fits, capped at <see cref="MaxSide"/>),
 /// or a neutral placeholder. When clickable it offers a hover hint and acts like a button.
 /// </summary>
 sealed class QrView : Control
@@ -408,8 +404,8 @@ sealed class QrView : Control
         var tile = new RectangleF((Width - side) / 2f + 0.5f, (Height - side) / 2f + 0.5f, side - 1f, side - 1f);
 
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var path = UiKit.RoundedRect(tile, this.Px(14)))
-        using (var brush = new SolidBrush(_image is null ? Palette.Placeholder : Color.White))
+        using (var path = UiKit.RoundedRect(tile, this.Px(Corners.Card)))
+        using (var brush = new SolidBrush(_image is null ? Palette.Current.Placeholder : Palette.QrPaper))
         using (var pen = new Pen(Palette.Border))
         {
             g.FillPath(brush, path);
@@ -419,7 +415,7 @@ sealed class QrView : Control
         if (_image is null)
         {
             g.SmoothingMode = SmoothingMode.Default;
-            TextRenderer.DrawText(g, _placeholder, UiFonts.Small, Rectangle.Round(tile), Palette.Muted,
+            TextRenderer.DrawText(g, _placeholder, UiFonts.Small, Rectangle.Round(tile), Palette.TextSecondary,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
             return;
         }
@@ -442,10 +438,10 @@ sealed class QrView : Control
             chip.X = tile.X + (tile.Width - chip.Width) / 2;
             chip.Y = tile.Bottom - chip.Height - this.Px(10);
             using var chipPath = UiKit.RoundedRect(chip, chip.Height / 2);
-            using var chipBrush = new SolidBrush(Color.FromArgb(215, Palette.Ink));
+            using var chipBrush = new SolidBrush(Palette.QrChip);
             g.FillPath(chipBrush, chipPath);
             g.SmoothingMode = SmoothingMode.Default;
-            TextRenderer.DrawText(g, hint, UiFonts.CaptionStrong, Rectangle.Round(chip), Color.White,
+            TextRenderer.DrawText(g, hint, UiFonts.CaptionStrong, Rectangle.Round(chip), Palette.QrChipText,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         }
 
@@ -453,8 +449,8 @@ sealed class QrView : Control
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             var ringRect = RectangleF.Inflate(tile, 2f, 2f);
-            using var ringPath = UiKit.RoundedRect(ringRect, this.Px(16));
-            using var ringPen = new Pen(Color.FromArgb(150, Palette.Green), 2f);
+            using var ringPath = UiKit.RoundedRect(ringRect, this.Px(Corners.Card + 2));
+            using var ringPen = new Pen(Palette.Current.FocusRing, Math.Max(2f, this.Px(2)));
             g.DrawPath(ringPen, ringPath);
         }
     }
@@ -491,7 +487,7 @@ sealed class EmptyState : Control
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         SetStyle(ControlStyles.Selectable, false);
         TabStop = false;
-        BackColor = Palette.Surface;
+        this.Back(t => t.Surface);
         _title = title;
         _body = body;
     }
@@ -520,21 +516,21 @@ sealed class EmptyState : Control
             DrawTrayIcon(g, new PointF(Width / 2f, top + icon / 2f), icon);
             top += icon + gap;
         }
-        TextRenderer.DrawText(g, _title, UiFonts.BodyStrong, new Rectangle((Width - maxWidth) / 2, top, maxWidth, titleSize.Height), Palette.Ink, flags);
+        TextRenderer.DrawText(g, _title, UiFonts.BodyStrong, new Rectangle((Width - maxWidth) / 2, top, maxWidth, titleSize.Height), Palette.Text, flags);
         top += titleSize.Height + tight;
-        TextRenderer.DrawText(g, _body, UiFonts.Small, new Rectangle((Width - maxWidth) / 2, top, maxWidth, bodySize.Height), Palette.Muted, flags);
+        TextRenderer.DrawText(g, _body, UiFonts.Small, new Rectangle((Width - maxWidth) / 2, top, maxWidth, bodySize.Height), Palette.TextSecondary, flags);
     }
 
     static void DrawTrayIcon(Graphics g, PointF center, int diameter)
     {
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var disc = new SolidBrush(Palette.GreenPale))
+        using (var disc = new SolidBrush(Palette.AccentSoft))
         {
             g.FillEllipse(disc, center.X - diameter / 2f, center.Y - diameter / 2f, diameter, diameter);
         }
 
         var k = diameter / 56f;
-        using var pen = new Pen(Palette.Green, Math.Max(2f, 2.4f * k)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        using var pen = new Pen(Palette.AccentText, Math.Max(2f, 2.4f * k)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
         PointF P(float x, float y) => new(center.X + x * k, center.Y + y * k);
         g.DrawLine(pen, P(0, -12), P(0, 4));
         g.DrawLines(pen, new[] { P(-6, -2), P(0, 4), P(6, -2) });
@@ -547,7 +543,7 @@ sealed class EmptyState : Control
 /// Details-view list whose rows are painted by the owner (see MainForm.FileList_DrawItem). Adds double buffering,
 /// hover tracking, fixed column widths and access to the in-place label editor.
 /// </summary>
-sealed class InboxListView : ListView
+sealed class InboxListView : ListView, IThemed
 {
     bool _settingColumns;
 
@@ -561,8 +557,10 @@ sealed class InboxListView : ListView
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        Native.UseExplorerTheme(Handle);
+        Native.UseExplorerTheme(this);
     }
+
+    public void ApplyTheme() => Native.UseExplorerTheme(this);
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
@@ -611,4 +609,140 @@ sealed class InboxListView : ListView
     }
 
     public void SelectLabelEditorPrefix(int length) => Native.SelectInLabelEditor(Handle, length);
+}
+
+/// <summary>
+/// One clip in the Clipboard card: a LINK/TEXT tile (like the inbox's file-type tiles), a one-line preview with a
+/// muted line under it, and its buttons on the right. A highlighted row sits on a pale-accent plate, like a newly
+/// arrived file; the row under the pointer gets the inbox's hover plate; other rows get a hairline under them.
+/// Lays its children out itself, in device pixels.
+/// </summary>
+sealed class ClipRow : Panel, IThemed
+{
+    readonly List<(RoundedButton Button, int Width)> _buttons = new();
+    bool _highlight;
+    bool _hover;
+
+    public ClipRow(string tileText)
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        TileText = tileText;
+        Preview = new Label { AutoSize = false, AutoEllipsis = true, UseMnemonic = false, Font = UiFonts.Body, TextAlign = ContentAlignment.MiddleLeft }.Fore(Tone.Text);
+        Meta = new Label { AutoSize = false, AutoEllipsis = true, UseMnemonic = false, Font = UiFonts.Small, TextAlign = ContentAlignment.TopLeft }.Fore(Tone.Secondary);
+        Controls.Add(Preview);
+        Controls.Add(Meta);
+        foreach (var part in new Control[] { this, Preview, Meta }) part.DoubleClick += (_, _) => DefaultAction?.Invoke();
+        ApplyTheme();
+    }
+
+    public string TileText { get; }
+    public Label Preview { get; }
+    public Label Meta { get; }
+
+    /// <summary>What a double-click on the row does (Copy, for something from the phone).</summary>
+    public Action? DefaultAction { get; set; }
+
+    /// <summary>Hairline under the row (off for the last one).</summary>
+    public bool Separator { get; set; } = true;
+
+    public bool Highlight
+    {
+        get => _highlight;
+        set
+        {
+            if (_highlight == value) return;
+            _highlight = value;
+            ApplyTheme();
+            Invalidate(true);
+        }
+    }
+
+    /// <summary>The row's plate colour; the labels and buttons take their background from this.</summary>
+    public void ApplyTheme() => BackColor = _highlight ? Palette.AccentSoft : _hover ? Palette.Current.Hover : Palette.Surface;
+
+    /// <summary>Adds a button; buttons line up left to right in the order added, against the right edge.</summary>
+    public RoundedButton AddButton(string text, ButtonKind kind, int logicalWidth, Action onClick)
+    {
+        var button = new RoundedButton(text, kind, logicalWidth) { AccessibleDescription = Preview.Text };
+        button.Click += (_, _) => onClick();
+        _buttons.Add((button, logicalWidth));
+        Controls.Add(button);
+        PerformLayout();
+        return button;
+    }
+
+    // Hover follows the pointer over the row and anything on it (a button on the row still counts as the row).
+    protected override void OnControlAdded(ControlEventArgs e)
+    {
+        base.OnControlAdded(e);
+        e.Control!.MouseEnter += (_, _) => UpdateHover();
+        e.Control.MouseLeave += (_, _) => UpdateHover();
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); UpdateHover(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); UpdateHover(); }
+
+    void UpdateHover()
+    {
+        var hover = !IsDisposed && ClientRectangle.Contains(PointToClient(Cursor.Position));
+        if (hover == _hover) return;
+        _hover = hover;
+        ApplyTheme();
+        Invalidate(true);
+    }
+
+    protected override void OnLayout(LayoutEventArgs levent)
+    {
+        base.OnLayout(levent);
+        var height = ClientSize.Height;
+        var right = ClientSize.Width - this.Px(4);
+        var buttonHeight = Math.Min(height, this.Px(40));
+        var buttonTop = (height - buttonHeight) / 2;
+        for (var i = _buttons.Count - 1; i >= 0; i--)
+        {
+            var width = this.Px(_buttons[i].Width);
+            right -= width;
+            _buttons[i].Button.Bounds = new Rectangle(right, buttonTop, width, buttonHeight);
+        }
+
+        var textLeft = this.Px(4 + 10 + 32 + 10);
+        var textWidth = Math.Max(0, right - this.Px(8) - textLeft);
+        var previewHeight = this.Px(22);
+        var metaHeight = this.Px(18);
+        var textTop = (height - previewHeight - metaHeight) / 2;
+        Preview.Bounds = new Rectangle(textLeft, textTop, textWidth, previewHeight);
+        Meta.Bounds = new Rectangle(textLeft, textTop + previewHeight, textWidth, metaHeight);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        var theme = Palette.Current;
+        g.Clear(UiKit.BackdropOf(this));
+        var plate = Rectangle.Inflate(ClientRectangle, -this.Px(4), -this.Px(2));
+
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (_highlight || _hover)
+        {
+            using var path = UiKit.RoundedRect(plate, this.Px(Corners.Row));
+            using var brush = new SolidBrush(BackColor);
+            g.FillPath(brush, path);
+        }
+
+        var tile = new Rectangle(plate.Left + this.Px(10), (Height - this.Px(24)) / 2, this.Px(32), this.Px(24));
+        using (var path = UiKit.RoundedRect(tile, this.Px(Corners.Tile)))
+        using (var brush = new SolidBrush(_highlight ? theme.Surface : theme.AccentSoft))
+        {
+            g.FillPath(brush, path);
+        }
+        g.SmoothingMode = SmoothingMode.Default;
+        TextRenderer.DrawText(g, TileText, UiFonts.Tile, tile, theme.AccentText,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+
+        if (Separator && !_highlight && !_hover)
+        {
+            using var line = new Pen(theme.Separator);
+            g.DrawLine(line, plate.Left + this.Px(10), Height - 1, plate.Right - this.Px(10), Height - 1);
+        }
+    }
 }

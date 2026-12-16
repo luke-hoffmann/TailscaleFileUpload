@@ -47,8 +47,7 @@ public sealed class ServerFixture : IAsyncLifetime
 public class ServerTests : IClassFixture<ServerFixture>
 {
     readonly ServerFixture _f;
-    readonly ITestOutputHelper _output;
-    public ServerTests(ServerFixture fixture, ITestOutputHelper output) { _f = fixture; _output = output; }
+    public ServerTests(ServerFixture fixture) { _f = fixture; }
 
     HttpRequestMessage Scan(HttpMethod method, string url, byte[]? body = null, string contentType = "image/jpeg", bool withHeader = true)
     {
@@ -77,6 +76,17 @@ public class ServerTests : IClassFixture<ServerFixture>
 
     string InboxPath(JsonElement scan) => Path.Combine(_f.Inbox, scan.GetProperty("name").GetString()!);
 
+    async Task<JsonElement> NewPdfPage(string pdf, int? index = null)
+    {
+        var request = Scan(HttpMethod.Post, "/api/scan", _f.PagePhoto);
+        request.Headers.Add("X-Scan-Pdf", pdf);
+        if (index is not null) request.Headers.Add("X-Scan-Pdf-Index", index.Value.ToString());
+        var response = await _f.Http.SendAsync(request);
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.Created, text);
+        return Parse(text);
+    }
+
     static byte[] Read(string path)
     {
         // The server may still be finishing a move; give it a moment.
@@ -101,7 +111,7 @@ public class ServerTests : IClassFixture<ServerFixture>
         var second = new HttpRequestMessage(HttpMethod.Get, "/");
         second.Headers.TryAddWithoutValidation("If-None-Match", etag);
         Assert.Equal(HttpStatusCode.NotModified, (await _f.Http.SendAsync(second)).StatusCode);
-        foreach (var asset in new[] { "/app.js", "/transfers.js", "/scan.js", "/editor.js", "/styles.css", "/favicon.svg" })
+        foreach (var asset in new[] { "/app.js", "/transfers.js", "/scan.js", "/clips.js", "/editor.js", "/styles.css", "/favicon.svg" })
             Assert.Equal(HttpStatusCode.OK, (await _f.Http.GetAsync(asset)).StatusCode);
         var icon = await _f.Http.GetAsync("/apple-touch-icon.png");
         Assert.Equal("image/png", icon.Content.Headers.ContentType!.MediaType);
@@ -180,6 +190,156 @@ public class ServerTests : IClassFixture<ServerFixture>
     }
 
     [Fact]
+    public async Task PdfLifecycle_AddPages_Edit_Retake_Remove()
+    {
+        // ---- first page starts a PDF; no JPEG appears
+        var jpegsBefore = Directory.GetFiles(_f.Inbox, "*.jpg").Length;
+        var first = await NewPdfPage("new");
+        var pdf = first.GetProperty("pdf");
+        var pdfId = pdf.GetProperty("id").GetString()!;
+        var name = first.GetProperty("name").GetString()!;
+        Assert.Matches(@"^Scan \d{4}-\d{2}-\d{2} at \d{2}\.\d{2}\.\d{2}( \(\d+\))?\.pdf$", name);
+        Assert.Equal(name, pdf.GetProperty("name").GetString());
+        Assert.Equal((1, 1), (pdf.GetProperty("page").GetInt32(), pdf.GetProperty("pages").GetInt32()));
+        Assert.Equal(jpegsBefore, Directory.GetFiles(_f.Inbox, "*.jpg").Length);
+        Assert.True(first.GetProperty("confident").GetBoolean());
+
+        var path = InboxPath(first);
+        var document = new PdfInspector(Read(path));
+        document.AssertWellFormed();
+        Assert.Equal(1, document.PageCount);
+        Assert.Equal((595.28, 841.89), document.MediaBoxes[0]); // the synthetic page is A4
+        Assert.Equal("DeviceRGB", document.Images[0].ColorSpace);
+        Assert.Equal(pdf.GetProperty("size").GetInt64(), new FileInfo(path).Length);
+
+        // ---- more pages: appended, or put in place with an index
+        var second = await NewPdfPage(pdfId);
+        Assert.Equal((2, 2), (second.GetProperty("pdf").GetProperty("page").GetInt32(), second.GetProperty("pdf").GetProperty("pages").GetInt32()));
+        var front = await NewPdfPage(pdfId, index: 0);
+        Assert.Equal((1, 3), (front.GetProperty("pdf").GetProperty("page").GetInt32(), front.GetProperty("pdf").GetProperty("pages").GetInt32()));
+        Assert.Equal(name, front.GetProperty("name").GetString());
+        Assert.Equal(3, new PdfInspector(Read(path)).PageCount);
+        Assert.Single(Directory.GetFiles(_f.Inbox, "*.pdf"), f => Path.GetFileName(f) == name);
+
+        // ---- edit a page: B&W and a quarter turn rewrite that page only
+        var secondId = second.GetProperty("id").GetString()!;
+        var edit = await _f.Http.SendAsync(Json(HttpMethod.Put, $"/api/scan/{secondId}", new { filter = "bw", rotate = 90 }));
+        var edited = Parse(await edit.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, edit.StatusCode);
+        Assert.Equal(3, edited.GetProperty("pdf").GetProperty("page").GetInt32());
+        document = new PdfInspector(Read(path));
+        document.AssertWellFormed();
+        Assert.Equal(new[] { (595.28, 841.89), (595.28, 841.89), (841.89, 595.28) }, document.MediaBoxes);
+        Assert.Equal(new[] { "DeviceRGB", "DeviceRGB", "DeviceGray" }, document.Images.Select(i => i.ColorSpace));
+        Assert.Equal(1, document.Images[2].Bits);
+        var preview = await _f.Http.GetByteArrayAsync(edited.GetProperty("previewUrl").GetString());
+        using (var previewImage = Cv2.ImDecode(preview, ImreadModes.Color))
+            Assert.True(previewImage.Width > previewImage.Height); // the phone sees the turned page
+
+        // ---- retake the middle page: it leaves the PDF, the new photo goes back in its place
+        var firstId = first.GetProperty("id").GetString()!;
+        var retake = await _f.Http.SendAsync(Scan(HttpMethod.Delete, $"/api/scan/{firstId}"));
+        var retaken = Parse(await retake.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, retake.StatusCode);
+        Assert.Equal(2, retaken.GetProperty("pdf").GetProperty("pages").GetInt32());
+        Assert.False(Directory.Exists(Path.Combine(_f.Inbox, ".scans", firstId)));
+        var replacement = await NewPdfPage(pdfId, index: 1);
+        Assert.Equal((2, 3), (replacement.GetProperty("pdf").GetProperty("page").GetInt32(), replacement.GetProperty("pdf").GetProperty("pages").GetInt32()));
+
+        // ---- renamed on the PC: later pages keep going into the renamed file
+        var renamed = "Lease agreement.pdf";
+        File.Move(path, Path.Combine(_f.Inbox, renamed));
+        _f.Server.OnInboxFileRenamed(name, renamed);
+        var fourth = await NewPdfPage(pdfId);
+        Assert.Equal(renamed, fourth.GetProperty("name").GetString());
+        document = new PdfInspector(Read(Path.Combine(_f.Inbox, renamed)));
+        Assert.Equal(4, document.PageCount);
+        Assert.Contains("/Title <FEFF" + Convert.ToHexString(Encoding.BigEndianUnicode.GetBytes("Lease agreement")) + ">", document.Text);
+
+        // ---- every page retaken away: the file goes with the last one
+        foreach (var page in new[] { front, replacement, second, fourth })
+            Assert.Equal(HttpStatusCode.OK, (await _f.Http.SendAsync(Scan(HttpMethod.Delete, $"/api/scan/{page.GetProperty("id").GetString()}"))).StatusCode);
+        Assert.False(File.Exists(Path.Combine(_f.Inbox, renamed)));
+
+        // ---- a PDF removed in the desktop window can't take more pages
+        var again = await NewPdfPage(pdfId);
+        var againName = again.GetProperty("name").GetString()!;
+        Assert.EndsWith(".pdf", againName);
+        _f.Server.OnInboxFileRemoved(againName);
+        File.Delete(InboxPath(again));
+        var request = Scan(HttpMethod.Post, "/api/scan", _f.PagePhoto);
+        request.Headers.Add("X-Scan-Pdf", pdfId);
+        Assert.Equal(HttpStatusCode.NotFound, (await _f.Http.SendAsync(request)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await _f.Http.SendAsync(Json(HttpMethod.Put, $"/api/scan/{again.GetProperty("id").GetString()}", new { filter = "gray" }))).StatusCode);
+
+        // ---- bad targets
+        foreach (var (target, position) in new[] { ("../x", (string?)null), (new string('a', 32), null), ("new", "-1"), ("new", "two") })
+        {
+            var bad = Scan(HttpMethod.Post, "/api/scan", _f.PagePhoto);
+            bad.Headers.Add("X-Scan-Pdf", target);
+            if (position is not null) bad.Headers.Add("X-Scan-Pdf-Index", position);
+            Assert.True((await _f.Http.SendAsync(bad)).StatusCode is HttpStatusCode.NotFound or HttpStatusCode.BadRequest);
+        }
+        Assert.DoesNotContain(Directory.GetFiles(_f.Inbox), f => f.EndsWith(".part"));
+    }
+
+    [Fact]
+    public async Task ShareFromOtherApps_SavesEveryFileOfTheForm()
+    {
+        // What an iOS Shortcut sends: a form with file fields (plus, here, a text field that is ignored).
+        HttpRequestMessage Share(MultipartFormDataContent form, bool withHeader = true)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, "/api/share") { Content = form };
+            if (withHeader) request.Headers.Add("X-Taildrop", "1");
+            return request;
+        }
+        static ByteArrayContent Part(byte[] bytes, string type)
+        {
+            var part = new ByteArrayContent(bytes);
+            part.Headers.ContentType = MediaTypeHeaderValue.Parse(type);
+            return part;
+        }
+
+        var pdf = Encoding.ASCII.GetBytes("%PDF-1.4 lease agreement");
+        var form = new MultipartFormDataContent
+        {
+            { Part(pdf, "application/pdf"), "file", "Lease – signed.pdf" },
+            { Part(_f.PagePhoto, "image/jpeg"), "file", "IMG_0042.JPG" },
+            { Part(_f.PagePhoto, "image/jpeg"), "file", "IMG_0042.JPG" },
+            { Part(new byte[] { 1, 2, 3 }, "application/octet-stream"), "file", "../../evil.txt" },
+            { new StringContent("ignored"), "note" }
+        };
+        var response = await _f.Http.SendAsync(Share(form));
+        var body = Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var names = body.GetProperty("files").EnumerateArray().Select(f => f.GetProperty("name").GetString()!).ToList();
+        Assert.Equal(new[] { "Lease – signed.pdf", "IMG_0042.JPG", "IMG_0042 (1).JPG", "____evil.txt" }, names);
+        Assert.Equal(pdf, Read(Path.Combine(_f.Inbox, "Lease – signed.pdf")));
+        Assert.Equal(_f.PagePhoto, Read(Path.Combine(_f.Inbox, "IMG_0042 (1).JPG")));
+        Assert.Equal(_f.PagePhoto.Length, body.GetProperty("files")[1].GetProperty("size").GetInt64());
+        Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(_f.Inbox)!, "evil.txt")));
+        Assert.DoesNotContain(Directory.GetFiles(_f.Inbox), f => f.EndsWith(".part"));
+
+        // A file part without a name gets one, from its type.
+        var unnamed = new MultipartFormDataContent();
+        var photo = Part(_f.PagePhoto, "image/jpeg");
+        photo.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data") { Name = "\"file\"" };
+        unnamed.Add(photo);
+        var named = Parse(await (await _f.Http.SendAsync(Share(unnamed))).Content.ReadAsStringAsync());
+        Assert.Matches(@"^Shared \d{4}-\d{2}-\d{2} at \d{2}\.\d{2}\.\d{2}( \(\d+\))?\.jpg$", named.GetProperty("files")[0].GetProperty("name").GetString());
+
+        // Refused: no X-Taildrop header (a cross-site form can't send one), not a form, a form without files.
+        var crossSite = await _f.Http.SendAsync(Share(new MultipartFormDataContent { { Part(pdf, "application/pdf"), "file", "x.pdf" } }, withHeader: false));
+        Assert.Equal(HttpStatusCode.BadRequest, crossSite.StatusCode);
+        Assert.False(File.Exists(Path.Combine(_f.Inbox, "x.pdf")));
+        var raw = Scan(HttpMethod.Post, "/api/share", pdf, "application/pdf");
+        Assert.Equal(HttpStatusCode.UnsupportedMediaType, (await _f.Http.SendAsync(raw)).StatusCode);
+        var empty = await _f.Http.SendAsync(Share(new MultipartFormDataContent { { new StringContent("hi"), "note" } }));
+        Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
+        Assert.Contains("no files", await empty.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
     public async Task ScanFollowsRenamesAndRecoversFromRemovals()
     {
         var scan = await NewScan();
@@ -197,6 +357,23 @@ public class ServerTests : IClassFixture<ServerFixture>
         Assert.False(File.Exists(Path.Combine(_f.Inbox, oldName)));
         using (var gray = Cv2.ImDecode(Read(Path.Combine(_f.Inbox, renamed)), ImreadModes.Unchanged))
             Assert.Equal(1, gray.Channels());
+
+        // Several renamed at once that trade names: each scan keeps editing its own file.
+        var other = await NewScan();
+        var otherId = other.GetProperty("id").GetString()!;
+        var pair = new[] { renamed, other.GetProperty("name").GetString()! };
+        _f.Server.OnInboxFilesRenamed(BatchRename.RenameNumbered(_f.Inbox, pair, "Receipts"));
+        _f.Server.OnInboxFilesRenamed(BatchRename.RenameNumbered(_f.Inbox, new[] { "Receipts (2).jpg", "Receipts (1).jpg" }, "Receipts"));
+        var swapped = Parse(await (await _f.Http.SendAsync(Json(HttpMethod.Put, $"/api/scan/{otherId}", new { filter = "gray" }))).Content.ReadAsStringAsync());
+        Assert.Equal("Receipts (1).jpg", swapped.GetProperty("name").GetString());
+        using (var otherGray = Cv2.ImDecode(Read(Path.Combine(_f.Inbox, "Receipts (1).jpg")), ImreadModes.Unchanged))
+            Assert.Equal(1, otherGray.Channels());
+        var otherBytes = Read(Path.Combine(_f.Inbox, "Receipts (1).jpg"));
+        var firstAgain = Parse(await (await _f.Http.SendAsync(Json(HttpMethod.Put, $"/api/scan/{id}", new { filter = "bw" }))).Content.ReadAsStringAsync());
+        Assert.Equal("Receipts (2).jpg", firstAgain.GetProperty("name").GetString());
+        Assert.Equal(otherBytes, Read(Path.Combine(_f.Inbox, "Receipts (1).jpg"))); // the other scan's file is untouched
+        Assert.Equal(new[] { "Receipts (1).jpg", "Receipts (2).jpg" }, Directory.GetFiles(_f.Inbox, "Receipts*").Select(p => Path.GetFileName(p)).Order());
+        renamed = "Receipts (2).jpg";
 
         // File removed on the PC without telling the server (e.g. in Explorer): the next edit brings the scan back.
         File.Delete(Path.Combine(_f.Inbox, renamed));
@@ -275,5 +452,56 @@ public class ServerTests : IClassFixture<ServerFixture>
         Assert.Equal(HttpStatusCode.BadRequest, (await _f.Http.SendAsync(plain)).StatusCode);
 
         foreach (var s in scans) await _f.Http.SendAsync(Scan(HttpMethod.Delete, $"/api/scan/{s.GetProperty("id").GetString()}"));
+    }
+
+    async Task<HttpResponseMessage> Upload(string name, string? host = null)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, "/api/upload") { Content = new ByteArrayContent(Encoding.UTF8.GetBytes("x")) };
+        request.Headers.Add("X-File-Name", Uri.EscapeDataString(name));
+        if (host is not null) request.Headers.Host = host;
+        return await _f.Http.SendAsync(request);
+    }
+
+    [Theory]
+    [InlineData(".env")]
+    [InlineData("CON.txt")]
+    [InlineData(".taildrop-sneaky.part")]
+    public async Task AnyNameCanBeSentTwice(string name)
+    {
+        var first = await Upload(name);
+        var second = await Upload(name);
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, second.StatusCode);
+        var names = new[] { first, second }.Select(r => Parse(r.Content.ReadAsStringAsync().Result).GetProperty("name").GetString()!).ToList();
+        Assert.NotEqual(names[0], names[1]);
+        foreach (var saved in names)
+        {
+            Assert.False(saved.StartsWith(FileNames.PartPrefix, StringComparison.Ordinal), saved);
+            File.Delete(Path.Combine(_f.Inbox, saved));
+        }
+    }
+
+    [Fact]
+    public async Task VeryLongNames_KeepTheirExtension_AndCanBeSentTwice()
+    {
+        var name = new string('a', 300) + ".jpg";
+        var saved = new List<string>();
+        for (var i = 0; i < 2; i++)
+        {
+            var response = await Upload(name);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            saved.Add(Parse(await response.Content.ReadAsStringAsync()).GetProperty("name").GetString()!);
+        }
+        Assert.All(saved, n => Assert.True(n.Length <= FileNames.MaxLength && n.EndsWith(".jpg"), n));
+        Assert.EndsWith(" (1).jpg", saved[1]);
+        foreach (var n in saved) File.Delete(Path.Combine(_f.Inbox, n));
+    }
+
+    [Fact]
+    public async Task UploadsOnlyComeByThisComputersOwnNames()
+    {
+        var response = await Upload("rebound.txt", host: "evil.example.com");
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.False(File.Exists(Path.Combine(_f.Inbox, "rebound.txt")));
     }
 }

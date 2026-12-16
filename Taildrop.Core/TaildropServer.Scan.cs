@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http;
 using Taildrop.Core.Scanning;
 
@@ -19,13 +18,13 @@ namespace Taildrop.Core;
 ///   GET    /api/scan/{id}/source     ~1600 px JPEG of the photo (EXIF applied) the outline's coordinates refer to
 ///
 /// State-changing calls require an <c>X-Taildrop</c> header, which no cross-site form or simple request can send.
+/// Pages of a multi-page PDF go through the same endpoints; see TaildropServer.Pdf.cs.
 /// </summary>
 public sealed partial class TaildropServer
 {
     const long MaxScanPhotoSize = 64L * 1024 * 1024;
     const long MaxScanUpdateSize = 64L * 1024;
     const int MaxScanSessions = 30;
-    static readonly Regex ScanIdPattern = new("^[a-f0-9]{32}$", RegexOptions.Compiled);
 
     sealed class ScanSession
     {
@@ -40,6 +39,8 @@ public sealed partial class TaildropServer
         public int Width { get; set; }
         public int Height { get; set; }
         public long Size { get; set; }
+        /// <summary>Set when this scan is a page of a multi-page PDF rather than its own JPEG.</summary>
+        public PdfSession? Pdf { get; init; }
         public SemaphoreSlim Gate { get; } = new(1, 1);
         public string OriginalPath => Path.Combine(Directory, "original.jpg");
         public string SourcePath => Path.Combine(Directory, "source.jpg");
@@ -73,10 +74,19 @@ public sealed partial class TaildropServer
     public static bool ScanAvailable => ScanEngineAvailable.Value;
 
     /// <summary>The desktop UI renamed an inbox file; keep the scan that produced it pointing at the new name.</summary>
-    public void OnInboxFileRenamed(string oldName, string newName)
+    public void OnInboxFileRenamed(string oldName, string newName) => OnInboxFilesRenamed(new[] { (oldName, newName) });
+
+    /// <summary>
+    /// The desktop UI renamed several inbox files at once. Applied as one change, so files that traded names
+    /// ("Trip (1)" and "Trip (2)") each keep their own scan.
+    /// </summary>
+    public void OnInboxFilesRenamed(IEnumerable<(string OldName, string NewName)> renames)
     {
+        var newNames = renames.ToDictionary(r => r.OldName, r => r.NewName, StringComparer.Ordinal);
         foreach (var session in _scans.Values)
-            if (string.Equals(session.FileName, oldName, StringComparison.Ordinal)) session.FileName = newName;
+            if (newNames.TryGetValue(session.FileName, out var newName)) session.FileName = newName;
+        foreach (var pdf in _pdfs.Values)
+            if (newNames.TryGetValue(pdf.FileName, out var newName)) pdf.FileName = newName;
     }
 
     /// <summary>The desktop UI deleted an inbox file; drop the scan session (and its stored photo) behind it.</summary>
@@ -84,6 +94,8 @@ public sealed partial class TaildropServer
     {
         foreach (var session in _scans.Values.Where(s => string.Equals(s.FileName, name, StringComparison.Ordinal)).ToList())
             DiscardScan(session);
+        foreach (var pdf in _pdfs.Values.Where(p => string.Equals(p.FileName, name, StringComparison.Ordinal)).ToList())
+            DiscardPdf(pdf);
     }
 
     async Task ScanAsync(HttpContext context, string rest)
@@ -104,7 +116,7 @@ public sealed partial class TaildropServer
             return;
         }
 
-        if (parts.Length is 1 or 2 && ScanIdPattern.IsMatch(parts[0]))
+        if (parts.Length is 1 or 2 && IdPattern.IsMatch(parts[0]))
         {
             if (!_scans.TryGetValue(parts[0], out var session))
                 throw new UploadException(404, "That scan is no longer available");
@@ -114,8 +126,11 @@ public sealed partial class TaildropServer
                 case (1, "PUT"):
                     await UpdateScanAsync(context, session);
                     return;
+                case (1, "DELETE") when session.Pdf is { } pdf:
+                    await RemovePdfPageAsync(context, session, pdf);
+                    return;
                 case (1, "DELETE"):
-                    DiscardScan(session, deleteInboxFile: true);
+                    await DiscardScanAsync(session, deleteInboxFile: true);
                     await JsonAsync(res, 200, new { ok = true });
                     return;
                 case (2, "GET") when parts[1] == "preview":
@@ -134,11 +149,18 @@ public sealed partial class TaildropServer
     {
         var ct = context.RequestAborted;
         var filter = ParseFilter(context.Request.Headers["X-Scan-Filter"].ToString(), ScanFilter.Auto);
+        var pdfTarget = context.Request.Headers["X-Scan-Pdf"].ToString();
+        if (pdfTarget.Length > 0)
+        {
+            await CreatePdfPageAsync(context, filter, pdfTarget);
+            return;
+        }
+
         var data = await ReadBodyAsync(context.Request, MaxScanPhotoSize, "That photo is larger than 64 MB", ct);
 
         using var photo = ScanPipeline.Decode(data);
         var outline = await Task.Run(() => ScanPipeline.Detect(photo), ct);
-        var render = await ScanPipeline.RenderAsync(photo, outline, filter, 0, ct);
+        var render = await ScanPipeline.RenderAsync(photo, outline, filter, null, ct);   // turned so the text is upright
         var source = ScanPipeline.EncodeSource(photo);
 
         var id = Guid.NewGuid().ToString("N");
@@ -148,7 +170,8 @@ public sealed partial class TaildropServer
             Directory = Path.Combine(_inboxDir, ".scans", id),
             Created = DateTime.UtcNow,
             Outline = outline,
-            Filter = filter
+            Filter = filter,
+            Rotate = render.Rotate
         };
 
         try
@@ -157,7 +180,7 @@ public sealed partial class TaildropServer
             await File.WriteAllBytesAsync(session.OriginalPath, data, ct);
             await File.WriteAllBytesAsync(session.SourcePath, source, ct);
             await File.WriteAllBytesAsync(session.PreviewPath, render.Preview, ct);
-            session.FileName = await WriteNewInboxFileAsync(render.Jpeg, ct);
+            session.FileName = await WriteNewInboxFileAsync(ScanFileStem(DateTime.Now) + ".jpg", render.Jpeg, ct);
         }
         catch
         {
@@ -183,7 +206,7 @@ public sealed partial class TaildropServer
         await session.Gate.WaitAsync(ct);
         try
         {
-            if (!_scans.ContainsKey(session.Id)) throw new UploadException(404, "That scan is no longer available");
+            StillThere(session);
 
             var outline = session.Outline;
             if (update.Outline is not null)
@@ -197,15 +220,28 @@ public sealed partial class TaildropServer
             catch (IOException) { throw new UploadException(404, "That scan is no longer available"); }
 
             using var photo = ScanPipeline.Decode(original);
-            var render = await ScanPipeline.RenderAsync(photo, outline, filter, rotate, ct);
-            await File.WriteAllBytesAsync(session.PreviewPath, render.Preview, ct);
-            await ReplaceInboxFileAsync(session, render.Jpeg, ct);
+            // The preview changes only once the file did, so a refused save (file open on the PC) shows the old page.
+            if (session.Pdf is { } pdf)
+            {
+                var page = await ScanPipeline.RenderPdfPageAsync(photo, outline, filter, rotate, ct);
+                StillThere(session);
+                await ReplacePdfPageAsync(pdf, session.Id, page.Page, ct);
+                await File.WriteAllBytesAsync(session.PreviewPath, page.Preview, CancellationToken.None);
+                ApplyRender(session, page.Page);
+            }
+            else
+            {
+                var render = await ScanPipeline.RenderAsync(photo, outline, filter, rotate, ct);
+                StillThere(session);
+                session.FileName = await ReplaceInboxFileAsync(session.FileName, ScanFileStem(DateTime.Now) + ".jpg", render.Jpeg, ct);
+                await File.WriteAllBytesAsync(session.PreviewPath, render.Preview, CancellationToken.None);
+                ApplyRender(session, render);
+            }
 
             session.Outline = outline;
             session.Filter = filter;
             session.Rotate = rotate;
             session.Version++;
-            ApplyRender(session, render);
         }
         finally
         {
@@ -225,7 +261,7 @@ public sealed partial class TaildropServer
     static object DescribeScan(ScanSession session) => new
     {
         id = session.Id,
-        name = session.FileName,
+        name = session.Pdf?.FileName ?? session.FileName,
         width = session.Width,
         height = session.Height,
         size = session.Size,
@@ -235,7 +271,8 @@ public sealed partial class TaildropServer
         version = session.Version,
         outline = session.Outline,
         previewUrl = $"/api/scan/{session.Id}/preview?v={session.Version}",
-        sourceUrl = $"/api/scan/{session.Id}/source"
+        sourceUrl = $"/api/scan/{session.Id}/source",
+        pdf = session.Pdf is null ? null : DescribePdf(session.Pdf, session.Id)
     };
 
     static async Task SendImageAsync(HttpContext context, string path)
@@ -253,57 +290,36 @@ public sealed partial class TaildropServer
         await res.Body.WriteAsync(bytes, context.RequestAborted);
     }
 
-    /// <summary>Writes a brand-new, uniquely named scan file into the inbox and returns its name.</summary>
-    async Task<string> WriteNewInboxFileAsync(byte[] jpeg, CancellationToken ct)
+    /// <summary>"Scan 2026-10-02 at 14.31.05", the name of a scan file before its extension.</summary>
+    static string ScanFileStem(DateTime time) => string.Create(CultureInfo.InvariantCulture, $"Scan {time:yyyy-MM-dd} at {time:HH.mm.ss}");
+
+    /// <summary>Writes a brand-new scan file into the inbox under <paramref name="wanted"/> (made unique) and returns its name.</summary>
+    async Task<string> WriteNewInboxFileAsync(string wanted, byte[] data, CancellationToken ct)
     {
-        var now = DateTime.Now;
-        var wanted = string.Create(CultureInfo.InvariantCulture, $"Scan {now:yyyy-MM-dd} at {now:HH.mm.ss}.jpg");
-        var name = await ReserveAvailableNameAsync(wanted);
-        try
-        {
-            var finalPath = SafeInboxPath(name);
-            var temp = TempPartPath();
-            try
-            {
-                await File.WriteAllBytesAsync(temp, jpeg, ct);
-                File.Move(temp, finalPath);
-            }
-            catch
-            {
-                try { File.Delete(temp); } catch { /* best effort */ }
-                throw;
-            }
-            return name;
-        }
-        finally
-        {
-            await ReleaseNameAsync(name);
-        }
+        using var body = new MemoryStream(data, writable: false);
+        return (await SaveToInboxAsync(wanted, body, ct)).Name;
     }
 
     /// <summary>
-    /// Replaces the scan's inbox file in place. If the PC user already removed it, the scan comes back as a
-    /// new file rather than being silently lost.
+    /// Replaces a scan's inbox file in place and returns its name. If the PC user already removed it, the scan
+    /// comes back as a new file (named <paramref name="wanted"/>) rather than being silently lost.
     /// </summary>
-    async Task ReplaceInboxFileAsync(ScanSession session, byte[] jpeg, CancellationToken ct)
+    async Task<string> ReplaceInboxFileAsync(string fileName, string wanted, byte[] data, CancellationToken ct)
     {
-        var existing = session.FileName.Length > 0 ? SafeInboxPath(session.FileName) : null;
+        var existing = fileName.Length > 0 ? SafeInboxPath(fileName) : null;
         if (existing is null || !File.Exists(existing))
-        {
-            session.FileName = await WriteNewInboxFileAsync(jpeg, ct);
-            return;
-        }
+            return await WriteNewInboxFileAsync(wanted, data, ct);
 
         var temp = TempPartPath();
         try
         {
-            await File.WriteAllBytesAsync(temp, jpeg, ct);
+            await File.WriteAllBytesAsync(temp, data, ct);
             for (var attempt = 0; ; attempt++)
             {
                 try
                 {
                     File.Move(temp, existing, overwrite: true);
-                    return;
+                    return fileName;
                 }
                 catch (IOException) when (attempt < 4)
                 {
@@ -321,11 +337,26 @@ public sealed partial class TaildropServer
         }
     }
 
-    string TempPartPath() => Path.Combine(_inboxDir, $".taildrop-{Guid.NewGuid():N}.part");
+    /// <summary>For an edit: the scan was discarded meanwhile (its file deleted on the PC, say), so nothing is written.</summary>
+    void StillThere(ScanSession session)
+    {
+        if (!_scans.ContainsKey(session.Id)) throw new UploadException(404, "That scan is no longer available");
+    }
 
-    void DiscardScan(ScanSession session, bool deleteInboxFile = false)
+    /// <summary>Forgets a scan at once; its files go once any edit in progress has finished.</summary>
+    void DiscardScan(ScanSession session, bool deleteInboxFile = false) => _ = DiscardScanAsync(session, deleteInboxFile);
+
+    async Task DiscardScanAsync(ScanSession session, bool deleteInboxFile = false)
     {
         _scans.TryRemove(session.Id, out _);
+        await session.Gate.WaitAsync();
+        try { DeleteScanFiles(session, deleteInboxFile); }
+        finally { session.Gate.Release(); }
+    }
+
+    /// <summary>The caller holds the scan's gate (or nobody else can have it).</summary>
+    void DeleteScanFiles(ScanSession session, bool deleteInboxFile)
+    {
         if (deleteInboxFile && session.FileName.Length > 0)
         {
             try { File.Delete(SafeInboxPath(session.FileName)); } catch { /* best effort */ }
@@ -333,15 +364,15 @@ public sealed partial class TaildropServer
         try { Directory.Delete(session.Directory, recursive: true); } catch { /* best effort */ }
     }
 
-    /// <summary>Keeps disk use bounded: only the most recent scans stay editable.</summary>
+    /// <summary>
+    /// Keeps disk use bounded: only the most recent single-page scans stay editable. Pages of a PDF are kept as
+    /// long as their PDF is (see <see cref="EvictOldPdfs"/>), so a long PDF never loses its first pages.
+    /// </summary>
     void EvictOldScans()
     {
-        while (_scans.Count > MaxScanSessions)
-        {
-            var oldest = _scans.Values.OrderBy(s => s.Created).First();
-            _scans.TryRemove(oldest.Id, out _);
-            try { Directory.Delete(oldest.Directory, recursive: true); } catch { /* best effort */ }
-        }
+        var singles = _scans.Values.Where(s => s.Pdf is null).OrderBy(s => s.Created).ToList();
+        foreach (var oldest in singles.Take(Math.Max(0, singles.Count - MaxScanSessions)))
+            DiscardScan(oldest);
     }
 
     static async Task<byte[]> ReadBodyAsync(HttpRequest req, long maxBytes, string tooLargeMessage, CancellationToken ct)

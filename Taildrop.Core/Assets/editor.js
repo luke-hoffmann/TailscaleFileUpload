@@ -22,12 +22,11 @@ function element(name, attributes = {}) {
 }
 
 export class OutlineEditor {
-  constructor({ wrap, image, svg, loupe, onChange }) {
+  constructor({ wrap, image, svg, loupe }) {
     this.wrap = wrap;
     this.image = image;
     this.svg = svg;
     this.loupe = loupe;
-    this.onChange = onChange;
     this.outline = null;
     this.initial = null;
     this.drag = null;
@@ -51,7 +50,6 @@ export class OutlineEditor {
   reset() {
     this.outline = copy(this.initial);
     this.update();
-    this.onChange?.();
   }
 
   /** Straight lines between the corners (what a flat page looks like). */
@@ -65,7 +63,6 @@ export class OutlineEditor {
       });
     }
     this.update();
-    this.onChange?.();
   }
 
   // ---------- drawing ----------
@@ -168,7 +165,6 @@ export class OutlineEditor {
     if (kind === 'corner') this.applyCorner(id, delta, origin); else this.applyEdge(id, delta, origin);
     this.update();
     this.showLoupe(target);
-    this.onChange?.();
   }
 
   end(event) {
@@ -213,7 +209,6 @@ export class OutlineEditor {
     const origin = copy(this.outline);
     if (kind === 'corner') this.applyCorner(id, delta, origin); else this.applyEdge(id, delta, origin);
     this.update();
-    this.onChange?.();
   }
 
   // ---------- magnifier ----------

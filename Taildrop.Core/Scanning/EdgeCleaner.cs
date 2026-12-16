@@ -13,9 +13,9 @@ namespace Taildrop.Core.Scanning;
 static class EdgeCleaner
 {
     /// <summary>How far in from an edge (fraction of the page's size) a run of "not paper" may reach.</summary>
-    internal static double MaxDepth = 0.12;
+    internal const double MaxDepth = 0.12;
     /// <summary>Lab distance below which a page pixel counts as the surroundings.</summary>
-    internal static double Tolerance = 14;
+    internal const double Tolerance = 14;
     internal static bool Enabled = true;
 
     public static void Clean(Mat photo, ScanOutline outline, Mat page)
@@ -37,10 +37,10 @@ static class EdgeCleaner
         var diag = Math.Sqrt(photo.Width * (double)photo.Width + photo.Height * (double)photo.Height);
         var paper = PaperColor(lab);
         if (paper is null) return;
-        var px = smooth.GetGenericIndexer<Vec3b>();
+        var px = smooth.GetUnsafeGenericIndexer<Vec3b>();
 
         using var mask = new Mat(h, w, MatType.CV_8UC1, Scalar.All(0));
-        var mx = mask.GetGenericIndexer<byte>();
+        var mx = mask.GetUnsafeGenericIndexer<byte>();
         // side: 0 top (rows go down), 1 right (cols go left), 2 bottom (rows go up), 3 left (cols go right)
         for (var side = 0; side < 4; side++)
         {
@@ -97,7 +97,7 @@ static class EdgeCleaner
         using var fillImage = new Mat();
         Cv2.Resize(filled, fillImage, page.Size(), 0, 0, InterpolationFlags.Linear);
         using var keep = new Mat();
-        Cv2.Subtract(Scalar.All(1), alpha, keep);
+        alpha.ConvertTo(keep, -1, -1, 1);   // 1 - alpha; Cv2.Subtract from a scalar is ~20x slower here
         using var blended = new Mat();
         Cv2.BlendLinear(page, fillImage, keep, alpha, blended);
         blended.CopyTo(page);
@@ -116,9 +116,9 @@ static class EdgeCleaner
         using var lSmooth = new Mat();
         Cv2.ExtractChannel(lab, lSmooth, 0);
         Cv2.GaussianBlur(lSmooth, lSmooth, new Size(0, 0), 1.5);
-        var L = lSmooth.GetGenericIndexer<byte>();
-        var px = lab.GetGenericIndexer<Vec3b>();
-        var mx = mask.GetGenericIndexer<byte>();
+        var L = lSmooth.GetUnsafeGenericIndexer<byte>();
+        var px = lab.GetUnsafeGenericIndexer<Vec3b>();
+        var mx = mask.GetUnsafeGenericIndexer<byte>();
         for (var side = 0; side < 4; side++)
         {
             var along = side is 0 or 2 ? w : h;
@@ -196,7 +196,7 @@ static class EdgeCleaner
         }
     }
 
-    internal static double SheetDepth = 0.15;
+    internal const double SheetDepth = 0.15;
 
     /// <summary>A sheet's edge (or a cut corner) is a straight line; handwriting and print are not.</summary>
     static bool Straight(int[] path, int from, int to)

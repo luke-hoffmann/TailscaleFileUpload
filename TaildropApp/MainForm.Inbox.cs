@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using Taildrop.Core;
 
 namespace TaildropApp;
 
@@ -21,7 +22,7 @@ sealed partial class MainForm
         rect.X += e.ColumnIndex == 0 ? NameInset : 0;
         rect.Width -= (e.ColumnIndex == 0 ? NameInset : 0) + this.Px(right ? 16 : 8);
         if (rect.Width <= 0) return;
-        TextRenderer.DrawText(g, e.Header?.Text.ToUpperInvariant() ?? "", UiFonts.CaptionStrong, rect, Palette.Muted,
+        TextRenderer.DrawText(g, e.Header?.Text.ToUpperInvariant() ?? "", UiFonts.CaptionStrong, rect, Palette.TextSecondary,
             TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
             (right ? TextFormatFlags.Right : TextFormatFlags.Left));
     }
@@ -29,32 +30,33 @@ sealed partial class MainForm
     void FileList_DrawItem(object? sender, DrawListViewItemEventArgs e)
     {
         var g = e.Graphics;
+        var theme = Palette.Current;
         var item = e.Item;
         var row = new Rectangle(0, e.Bounds.Top, _fileList.ClientSize.Width, e.Bounds.Height);
         using (var back = new SolidBrush(Palette.Surface)) g.FillRectangle(back, row);
 
         var listFocused = _fileList.Focused;
         var selected = item.Selected;
-        var onGreen = selected && listFocused;
+        var onAccent = selected && (listFocused || theme.IsHighContrast); // High Contrast always shows selection in system colours
         var recent = IsRecent(item.Text);
         var plate = Rectangle.Inflate(row, -this.Px(4), -this.Px(2));
 
         Color? plateColor = null;
-        if (selected) plateColor = listFocused ? Palette.Green : Palette.SelectionIdle;
-        else if (recent) plateColor = Palette.GreenPale;
-        else if (ReferenceEquals(item, _fileList.HotItem)) plateColor = Palette.Hover;
+        if (selected) plateColor = onAccent ? theme.Accent : theme.SelectionIdle;
+        else if (recent) plateColor = theme.AccentSoft;
+        else if (ReferenceEquals(item, _fileList.HotItem)) plateColor = theme.Hover;
 
         g.SmoothingMode = SmoothingMode.AntiAlias;
         if (plateColor is { } fill)
         {
-            using var path = UiKit.RoundedRect(plate, this.Px(8));
+            using var path = UiKit.RoundedRect(plate, this.Px(Corners.Row));
             using var brush = new SolidBrush(fill);
             g.FillPath(brush, path);
         }
 
         var tile = new Rectangle(plate.Left + this.Px(10), row.Top + (row.Height - this.Px(24)) / 2, this.Px(32), this.Px(24));
-        using (var path = UiKit.RoundedRect(tile, this.Px(6)))
-        using (var brush = new SolidBrush(onGreen ? Color.FromArgb(60, Color.White) : recent && !selected ? Color.White : Palette.GreenPale))
+        using (var path = UiKit.RoundedRect(tile, this.Px(Corners.Tile)))
+        using (var brush = new SolidBrush(onAccent ? theme.TileOnAccent : recent && !selected ? theme.Surface : theme.AccentSoft))
         {
             g.FillPath(brush, path);
         }
@@ -62,15 +64,15 @@ sealed partial class MainForm
 
         if (plateColor is null)
         {
-            using var separator = new Pen(Color.FromArgb(236, 239, 233));
+            using var separator = new Pen(theme.Separator);
             g.DrawLine(separator, plate.Left + this.Px(10), row.Bottom - 1, plate.Right - this.Px(10), row.Bottom - 1);
         }
 
         const TextFormatFlags common = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
-        var ink = onGreen ? Color.White : Palette.Ink;
-        var muted = onGreen ? Color.FromArgb(222, 241, 229) : Palette.Muted;
+        var ink = onAccent ? theme.OnAccent : theme.Text;
+        var muted = onAccent ? theme.OnAccentSecondary : theme.TextSecondary;
 
-        TextRenderer.DrawText(g, ExtensionLabel(item.Text), UiFonts.Tile, tile, onGreen ? Color.White : Palette.Green,
+        TextRenderer.DrawText(g, ExtensionLabel(item.Text), UiFonts.Tile, tile, onAccent ? theme.OnAccent : theme.AccentText,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
 
         var nameWidth = _fileList.Columns[0].Width;
@@ -118,7 +120,9 @@ sealed partial class MainForm
         {
             var data = new DataObject();
             data.SetFileDropList(paths);
-            _fileList.DoDragDrop(data, DragDropEffects.Copy);
+            _draggingOut = true; // dropped back on this window, it must not go to the phone
+            try { _fileList.DoDragDrop(data, DragDropEffects.Copy); }
+            finally { _draggingOut = false; }
         }
     }
 
@@ -182,7 +186,7 @@ sealed partial class MainForm
         var name = Path.GetFileName(path);
         if (!File.Exists(path))
         {
-            ShowStatus($"{name} is no longer in the inbox.", Palette.Red);
+            ShowStatus($"{name} is no longer in the inbox.", Tone.Danger);
             RefreshTemporaryInbox();
             return;
         }
@@ -199,7 +203,7 @@ sealed partial class MainForm
         }
         catch (Exception ex)
         {
-            ShowStatus($"Could not open {name}: {ex.Message}", Palette.Red);
+            ShowStatus($"Could not open {name}: {ex.Message}", Tone.Danger);
         }
     }
 
@@ -231,9 +235,9 @@ sealed partial class MainForm
         RefreshTemporaryInbox();
         _pendingIndex = null; // consumed by the rebuild above, or not needed if nothing changed
         if (failure is not null)
-            ShowStatus($"Could not remove everything. {failure}", Palette.Red);
+            ShowStatus($"Could not remove everything. {failure}", Tone.Danger);
         else
-            ShowStatus($"Removed {removed} file{(removed == 1 ? "" : "s")} from the inbox.", Palette.Muted);
+            ShowStatus($"Removed {removed} file{(removed == 1 ? "" : "s")} from the inbox.", Tone.Secondary);
     }
 
     void BeginRename()
@@ -259,21 +263,81 @@ sealed partial class MainForm
         var item = e.Item >= 0 && e.Item < _fileList.Items.Count ? _fileList.Items[e.Item] : null;
         e.CancelEdit = true; // the row is rebuilt from disk once the file has actually moved
 
-        string? newName = null;
+        // The names to select afterwards, the edited file's first.
+        IReadOnlyList<string>? renamed = null;
         if (e.Label is not null && item?.Tag is string oldPath)
-            newName = RenameInboxFile(oldPath, e.Label);
+        {
+            var selected = SelectedItems().OrderBy(i => i.Index).ToList();
+            if (selected.Count > 1 && item.Selected)
+                renamed = RenameNumbered(selected, item, e.Label);
+            else if (RenameInboxFile(oldPath, e.Label) is { } newName)
+                renamed = new[] { newName };
+        }
 
         // Deferred so the list is not rebuilt inside its own edit notification.
         BeginInvoke(new Action(() =>
         {
             _editing = false;
-            if (newName is not null)
+            if (renamed is not null)
             {
-                _pendingSelect = newName;
+                _pendingSelect = renamed;
+                _pendingFocus = renamed[0];
                 RefreshTemporaryInbox();
                 _pendingSelect = null;
+                _pendingFocus = null;
             }
         }));
+    }
+
+    /// <summary>
+    /// Explorer's rename of several selected files: the one typed name for all of them, numbered "(1)", "(2)", ... in
+    /// list order, each keeping its own extension. Returns the final names (the edited file's first), or null if
+    /// nothing changed.
+    /// </summary>
+    IReadOnlyList<string>? RenameNumbered(List<ListViewItem> items, ListViewItem edited, string typed)
+    {
+        var cleaned = SanitizeFileName(typed);
+        if (string.Equals(cleaned, edited.Text, StringComparison.Ordinal)) return null; // Enter without typing anything
+        // The editor holds the edited file's whole name with only the part before the extension selected, so the
+        // extension usually comes back with the typed name. Every file keeps its own extension, so it is dropped here.
+        var extension = Path.GetExtension(edited.Text);
+        var baseName = extension.Length > 0 && cleaned.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
+            ? cleaned[..^extension.Length].TrimEnd('.', ' ')
+            : cleaned;
+        if (baseName.Length == 0)
+        {
+            ShowStatus("A file name cannot be empty.", Tone.Danger);
+            return null;
+        }
+
+        var paths = items.Select(i => i.Tag as string).OfType<string>().ToList();
+        if (paths.Count != items.Count) return null;
+        if (paths.FirstOrDefault(path => !File.Exists(path)) is { } missing)
+        {
+            ShowStatus($"{Path.GetFileName(missing)} is no longer in the inbox.", Tone.Danger);
+            return null;
+        }
+
+        IReadOnlyList<(string OldName, string NewName)> changes;
+        try
+        {
+            changes = BatchRename.RenameNumbered(Path.GetDirectoryName(paths[0])!, paths.Select(path => Path.GetFileName(path)).ToList(), baseName);
+        }
+        catch (Exception ex)
+        {
+            ShowStatus($"Could not rename the files, so none were renamed: {ex.Message}", Tone.Danger);
+            return null;
+        }
+        if (changes.Count == 0) return null;
+
+        _server?.OnInboxFilesRenamed(changes);
+        foreach (var (oldName, _) in changes) _knownNames.Remove(oldName);
+        foreach (var (_, newName) in changes) _knownNames.Add(newName); // a rename is not a new arrival
+        ShowStatus($"Renamed {items.Count} files.", Tone.Secondary);
+
+        var newNames = changes.ToDictionary(c => c.OldName, c => c.NewName, StringComparer.Ordinal);
+        string Final(ListViewItem item) => newNames.TryGetValue(item.Text, out var newName) ? newName : item.Text;
+        return items.Where(i => i != edited).Select(Final).Prepend(Final(edited)).ToList();
     }
 
     /// <summary>Renames a file inside the inbox. Returns the final name, or null if nothing changed.</summary>
@@ -283,7 +347,7 @@ sealed partial class MainForm
         var cleaned = SanitizeFileName(typed);
         if (cleaned.Length == 0)
         {
-            ShowStatus("A file name cannot be empty.", Palette.Red);
+            ShowStatus("A file name cannot be empty.", Tone.Danger);
             return null;
         }
         var oldExtension = Path.GetExtension(oldName);
@@ -292,7 +356,7 @@ sealed partial class MainForm
 
         if (!File.Exists(oldPath))
         {
-            ShowStatus($"{oldName} is no longer in the inbox.", Palette.Red);
+            ShowStatus($"{oldName} is no longer in the inbox.", Tone.Danger);
             return null;
         }
 
@@ -307,7 +371,7 @@ sealed partial class MainForm
         }
         catch (Exception ex)
         {
-            ShowStatus($"Could not rename {oldName}: {ex.Message}", Palette.Red);
+            ShowStatus($"Could not rename {oldName}: {ex.Message}", Tone.Danger);
             return null;
         }
 
@@ -318,17 +382,7 @@ sealed partial class MainForm
         return finalName;
     }
 
-    static string SanitizeFileName(string name)
-    {
-        var chars = name.Trim().Select(c => Array.IndexOf(InvalidNameChars, c) >= 0 ? '_' : c).ToArray();
-        var cleaned = new string(chars);
-        if (cleaned.Length > 180) cleaned = cleaned[..180];
-        cleaned = cleaned.TrimEnd('.', ' '); // Windows silently drops these, which could make two names collide
-        if (cleaned.Length == 0) return "";
-        if (cleaned.StartsWith(".taildrop-", StringComparison.Ordinal)) cleaned = "_" + cleaned; // reserved for in-flight uploads
-        if (ReservedNames.Contains(Path.GetFileNameWithoutExtension(cleaned))) cleaned = "_" + cleaned;
-        return cleaned;
-    }
+    static string SanitizeFileName(string name) => FileNames.Clean(name);   // the same rules as files from the phone
 
     #endregion
 
@@ -336,7 +390,7 @@ sealed partial class MainForm
 
     static IEnumerable<FileInfo> ReadInbox(string path) =>
         new DirectoryInfo(path).GetFiles() // top level only: the hidden .scans folder is a directory and never listed
-            .Where(f => !(f.Name.StartsWith(".taildrop-", StringComparison.Ordinal) && f.Name.EndsWith(".part", StringComparison.Ordinal)))
+            .Where(f => !(f.Name.StartsWith(FileNames.PartPrefix, StringComparison.Ordinal) && f.Name.EndsWith(".part", StringComparison.Ordinal)))
             .Where(f => (f.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0)
             .OrderByDescending(f => f.LastWriteTime);
 
@@ -373,9 +427,9 @@ sealed partial class MainForm
         if (_pendingSelect is not null)
         {
             selectedNames.Clear();
-            selectedNames.Add(_pendingSelect);
+            selectedNames.UnionWith(_pendingSelect);
         }
-        var focusedName = _fileList.FocusedItem?.Text ?? _pendingSelect;
+        var focusedName = _pendingFocus ?? _fileList.FocusedItem?.Text;
         var top = _fileList.TopItem;
         var topName = top is not null && top.Index > 0 ? top.Text : null; // stay at the top when already there, so new files are seen
 
@@ -420,6 +474,7 @@ sealed partial class MainForm
             _rebuilding = false;
         }
         _pendingSelect = null;
+        _pendingFocus = null;
         _pendingIndex = null;
         LayoutColumns();
 
@@ -491,11 +546,11 @@ sealed partial class MainForm
         _lastSaveFolder = folder;
         _saving = true;
         UpdateActionStates();
-        ShowStatus($"Saving {sources.Count} file{(sources.Count == 1 ? "" : "s")}...", Palette.Muted);
+        ShowStatus($"Saving {sources.Count} file{(sources.Count == 1 ? "" : "s")}…", Tone.Secondary);
 
         var saved = new List<string>();
         string? failure = null;
-        await Task.Run(() =>
+        await (_saveTask = Task.Run(() =>
         {
             foreach (var (sourcePath, name) in sources)
             {
@@ -511,7 +566,7 @@ sealed partial class MainForm
                     failure ??= $"{name}: {ex.Message}";
                 }
             }
-        });
+        }));
 
         if (IsDisposed) return;
         _saving = false;
@@ -520,11 +575,11 @@ sealed partial class MainForm
         var folderName = Path.GetFileName(folder.TrimEnd('\\', '/'));
         if (folderName.Length == 0) folderName = folder;
         if (failure is not null)
-            ShowStatus($"Saved {saved.Count} of {sources.Count}. Could not save {failure}", Palette.Red);
+            ShowStatus($"Saved {saved.Count} of {sources.Count}. Could not save {failure}", Tone.Danger);
         else if (saved.Count == 0)
-            ShowStatus("Nothing to save: those files are no longer in the inbox.", Palette.Red);
+            ShowStatus("Nothing to save: those files are no longer in the inbox.", Tone.Danger);
         else
-            ShowStatus($"Saved {saved.Count} file{(saved.Count == 1 ? "" : "s")} to {folderName}", Palette.Green, saved[0]);
+            ShowStatus($"Saved {saved.Count} file{(saved.Count == 1 ? "" : "s")} to {folderName}", Tone.Accent, saved[0]);
     }
 
     #endregion

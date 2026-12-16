@@ -9,12 +9,17 @@ public sealed class ScanException : Exception
     public ScanException(int statusCode, string message) : base(message) => StatusCode = statusCode;
 }
 
-public sealed record ScanRender(byte[] Jpeg, byte[] Preview, int Width, int Height);
+/// <summary>A rendered page. <see cref="Rotate"/> is the clockwise turn it was given (picked automatically if none was asked for).</summary>
+public sealed record ScanRender(byte[] Jpeg, byte[] Preview, int Width, int Height, int Rotate);
+
+/// <summary>A page rendered for a multi-page PDF instead of as its own JPEG.</summary>
+public sealed record PdfPageRender(PdfPage Page, byte[] Preview, int Rotate);
 
 /// <summary>Decode → find page → flatten → clean up → encode. Stateless; the server owns sessions.</summary>
 public static class ScanPipeline
 {
     const long MaxPixels = 120_000_000;
+    const int MinSide = 32;
     const int JpegQuality = 92;
     // OpenCV's IMWRITE_JPEG_SAMPLING_FACTOR (7) and IMWRITE_JPEG_SAMPLING_FACTOR_444 (0x111111); OpenCvSharp has no names for them.
     const ImwriteFlags JpegSamplingFactorFlag = (ImwriteFlags)7;
@@ -28,7 +33,10 @@ public static class ScanPipeline
     {
         if (data.Length < 16) throw new ScanException(400, "That photo is empty");
         if (IsHeic(data)) throw new ScanException(415, "HEIC photos aren't supported here. Take the photo with the Scan button, or share it as a JPEG.");
-        if (ImageProbe.TryGetSize(data, out var width, out var height) && (width * (long)height > MaxPixels || width > 30000 || height > 30000))
+        // Only formats whose size can be read before decoding: a few KB of WebP or TIFF can unpack to gigabytes.
+        if (!ImageProbe.TryGetSize(data, out var width, out var height))
+            throw new ScanException(415, "That doesn't look like a photo I can read. Scan a JPEG or PNG photo.");
+        if (width * (long)height > MaxPixels || width > 30000 || height > 30000)
             throw new ScanException(413, "That photo is too large to scan");
 
         Mat? image = null;
@@ -36,19 +44,23 @@ public static class ScanPipeline
         {
             image = Cv2.ImDecode(data, ImreadModes.Color);
             if (image.Empty()) throw new ScanException(415, "That doesn't look like a photo I can read");
+            if (Math.Min(image.Width, image.Height) < MinSide) throw new ScanException(415, "That picture is too small to scan");
             return image;
         }
-        catch (OpenCVException)
+        catch (Exception error) when (error is OpenCVException or ScanException)
         {
             image?.Dispose();
-            throw new ScanException(415, "That doesn't look like a photo I can read");
+            throw error as ScanException ?? new ScanException(415, "That doesn't look like a photo I can read");
         }
     }
 
     public static ScanOutline Detect(Mat image) => DocumentDetector.Detect(image);
 
-    /// <summary>Renders the page from a photo and outline. <paramref name="rotateClockwise"/> is 0, 90, 180 or 270.</summary>
-    public static async Task<ScanRender> RenderAsync(Mat image, ScanOutline outline, ScanFilter filter, int rotateClockwise, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Renders the page from a photo and outline. <paramref name="rotateClockwise"/> is 0, 90, 180 or 270, or null to
+    /// turn the page so its text is upright (<see cref="PageOrientation"/>).
+    /// </summary>
+    public static async Task<ScanRender> RenderAsync(Mat image, ScanOutline outline, ScanFilter filter, int? rotateClockwise, CancellationToken cancellationToken = default)
     {
         await Gate.WaitAsync(cancellationToken);
         try
@@ -61,16 +73,42 @@ public static class ScanPipeline
         }
     }
 
-    public static ScanRender Render(Mat image, ScanOutline outline, ScanFilter filter, int rotateClockwise)
+    public static ScanRender Render(Mat image, ScanOutline outline, ScanFilter filter, int? rotateClockwise)
+    {
+        using var rotated = RenderPage(image, outline, filter, rotateClockwise, out var rotate);
+        using var preview = Resize(rotated, 900);
+        return new ScanRender(Encode(rotated, JpegQuality), Encode(preview, 80), rotated.Width, rotated.Height, rotate);
+    }
+
+    /// <summary>Like <see cref="RenderAsync"/>, but lays the page out for a multi-page PDF.</summary>
+    public static async Task<PdfPageRender> RenderPdfPageAsync(Mat image, ScanOutline outline, ScanFilter filter, int? rotateClockwise, CancellationToken cancellationToken = default)
+    {
+        await Gate.WaitAsync(cancellationToken);
+        try
+        {
+            return await Task.Run(() => RenderPdfPage(image, outline, filter, rotateClockwise), cancellationToken);
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
+    public static PdfPageRender RenderPdfPage(Mat image, ScanOutline outline, ScanFilter filter, int? rotateClockwise)
+    {
+        using var rotated = RenderPage(image, outline, filter, rotateClockwise, out var rotate);
+        using var preview = Resize(rotated, 900);
+        return new PdfPageRender(PdfWriter.CreatePage(rotated, filter), Encode(preview, 80), rotate);
+    }
+
+    static Mat RenderPage(Mat image, ScanOutline outline, ScanFilter filter, int? rotateClockwise, out int rotate)
     {
         using var flat = PageFlattener.Flatten(image, outline);
         EdgeCleaner.Clean(image, outline, flat);
+        // Upright text is judged on the cleaned page before any look is applied, so it doesn't depend on the look.
+        rotate = rotateClockwise ?? PageOrientation.Detect(flat);
         using var enhanced = ScanEnhancer.Apply(flat, filter);
-        using var rotated = Rotate(enhanced, rotateClockwise);
-
-        var jpeg = Encode(rotated, JpegQuality);
-        using var preview = Resize(rotated, 900);
-        return new ScanRender(jpeg, Encode(preview, 80), rotated.Width, rotated.Height);
+        return Rotate(enhanced, rotate);
     }
 
     /// <summary>A screen-sized JPEG of the photo for the "adjust edges" view (coordinates match the outline's).</summary>
@@ -104,7 +142,7 @@ public static class ScanPipeline
         return result;
     }
 
-    static byte[] Encode(Mat image, int quality)
+    internal static byte[] Encode(Mat image, int quality)
     {
         // 4:4:4 chroma (no subsampling) keeps colored print and thin colored lines crisp.
         Cv2.ImEncode(".jpg", image, out var bytes,

@@ -25,6 +25,8 @@
     <EmbeddedResource Include="Assets\*.*" LogicalName="Assets.%(Filename)%(Extension)" />
     <!-- Page ranker trained by tools/ScanBench/train_ranker.py. -->
     <EmbeddedResource Include="Scanning\page_ranker.json" LogicalName="Taildrop.Core.Scanning.page_ranker.json" Condition="Exists('Scanning\page_ranker.json')" />
+    <!-- Text orientation model trained by tools/ScanBench/orientation/train.py. -->
+    <EmbeddedResource Include="Scanning\page_orientation.onnx" LogicalName="Taildrop.Core.Scanning.page_orientation.onnx" Condition="Exists('Scanning\page_orientation.onnx')" />
   </ItemGroup>
 
   <ItemGroup>

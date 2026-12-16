@@ -17,7 +17,7 @@ const banner = $('#banner');
 
 // ---------- requests ----------
 
-export class RequestError extends Error {
+class RequestError extends Error {
   /** @param {'network'|'timeout'|'abort'|'http'} kind */
   constructor(kind, status = 0, message = '') {
     super(message || kind);
@@ -39,7 +39,7 @@ export class RequestError extends Error {
  * rejects with a RequestError otherwise. The returned promise has an abort() method.
  * The watchdog restarts whenever bytes move, so slow-but-working transfers are never cut off.
  */
-export function request(method, url, { body = null, headers = {}, onUpload, onSent } = {}) {
+function request(method, url, { body = null, headers = {}, onUpload, onSent } = {}) {
   const xhr = new XMLHttpRequest();
   let timer = 0;
   let timedOut = false;
@@ -84,22 +84,34 @@ const connectionListeners = new Set();
 export function onConnectionChange(listener) { connectionListeners.add(listener); }
 
 function setConnection(online, scan = connection.scan) {
+  const state = online ? 'online' : 'offline';
+  if (connection.online === online && connection.scan === scan && pill.dataset.state === state) return;
   connection.online = online;
   connection.scan = scan;
-  pill.dataset.state = online ? 'online' : 'offline';
-  pillText.textContent = online ? 'Connected' : 'Not connected';
+  pill.dataset.state = state;
+  pillText.textContent = online ? 'Connected' : 'Not connected';   // the pill is aria-live: only on a change
   banner.hidden = online;
   connectionListeners.forEach(listener => listener(connection));
 }
 
+const HEALTH_TIMEOUT_MS = 8_000;
+let healthCheck = 0;
+
+/** Asks the PC if it is there. A newer check makes an older one's answer irrelevant; a silent PC counts as gone. */
 export async function checkConnection() {
+  const check = ++healthCheck;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+  let online = false;
+  let scan;
   try {
-    const response = await fetch('/api/health', { cache: 'no-store' });
+    const response = await fetch('/api/health', { cache: 'no-store', signal: controller.signal });
     const data = await response.json();
-    setConnection(response.ok, data.scan !== false);
-  } catch {
-    setConnection(false);
-  }
+    online = response.ok;
+    scan = data.scan !== false;
+  } catch { /* offline */ }
+  clearTimeout(timer);
+  if (check === healthCheck) setConnection(online, scan);
 }
 
 pill.addEventListener('click', () => {
@@ -129,8 +141,8 @@ function formatSpeed(bytesPerSecond) {
 
 // ---------- jobs ----------
 
-const FILE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v5h5"/></svg>';
-const PHOTO_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.7"/><path d="m4 18 5-5 4 4 3-3 4 4"/></svg>';
+export const FILE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v5h5"/></svg>';
+export const PHOTO_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.7"/><path d="m4 18 5-5 4 4 3-3 4 4"/></svg>';
 const CHEVRON = '<svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>';
 
 const jobs = [];
@@ -178,6 +190,7 @@ function statusText(job) {
       }
       return job.total ? `${percent(job)}% · ${formatBytes(job.loaded)} of ${formatBytes(job.total)}` : `${formatBytes(job.loaded)} sent`;
     case 'sent':
+      if (job.pages) return `Sent · ${job.pages}-page PDF · tap to edit`;
       if (job.kind === 'scan') return 'Sent · tap to adjust';
       return `Sent · ${formatBytes(job.size)}${job.speed ? ` · ${job.speed}` : ''}`;
     case 'failed': return job.message || 'Failed';
@@ -190,7 +203,7 @@ function percent(job) { return job.total ? Math.round((job.loaded / job.total) *
 function button(label, className, handler) {
   const element = document.createElement('button');
   element.type = 'button';
-  element.className = `row-btn ${className}`;
+  element.className = `btn btn-plain ${className}`;
   element.textContent = label;
   element.addEventListener('click', event => { event.stopPropagation(); handler(); });
   return element;
@@ -200,13 +213,14 @@ export function render(job) {
   const li = job.li;
   li.dataset.state = job.state;
   const name = li.querySelector('.name');
-  const shown = job.kind === 'scan' ? job.name.replace(/\.jpe?g$/i, '') : job.name; // scans are always JPEGs; the extension is noise here
+  const shown = job.kind === 'scan' ? job.name.replace(/\.(jpe?g|pdf)$/i, '') : job.name; // scans are JPEGs or PDFs (the status says which); the extension is noise here
   name.textContent = shown;
   name.title = job.name;
   li.querySelector('.status').textContent = statusText(job);
 
   // thumbnail
   const thumb = li.querySelector('.thumb');
+  if (job.pages) thumb.dataset.badge = 'PDF'; else delete thumb.dataset.badge;
   const wanted = job.scan ? job.scan.previewUrl : '';
   if (wanted) {
     let img = thumb.querySelector('img');
@@ -231,15 +245,20 @@ export function render(job) {
   bar.firstElementChild.style.width = processing ? '' : `${job.state === 'queued' ? 0 : percent(job)}%`;
   li.setAttribute('aria-busy', String(showBar));
 
-  // trailing controls
+  // trailing controls: rebuilt only when they change, not on every progress tick (a button that is replaced
+  // under a finger or VoiceOver's focus loses the tap)
   const trailing = li.querySelector('.trailing');
-  trailing.textContent = '';
-  if (job.state === 'queued' || job.state === 'sending') {
-    if (job.kind === 'file') trailing.append(button('Cancel', 'quiet', () => cancel(job)));
-  } else if (job.state === 'failed') {
-    trailing.append(button('Retry', '', () => retry(job)), button('Remove', 'quiet', () => removeJob(job)));
-  } else if (job.scan) {
-    trailing.insertAdjacentHTML('beforeend', CHEVRON);
+  const controls = `${job.state}|${job.kind}|${!!job.scan}`;
+  if (trailing.dataset.controls !== controls) {
+    trailing.dataset.controls = controls;
+    trailing.textContent = '';
+    if (job.state === 'queued' || job.state === 'sending') {
+      if (job.kind === 'file') trailing.append(button('Cancel', 'btn-quiet', () => cancel(job)));
+    } else if (job.state === 'failed') {
+      trailing.append(button('Retry', '', () => retry(job)), button('Remove', 'btn-quiet', () => removeJob(job)));
+    } else if (job.scan) {
+      trailing.insertAdjacentHTML('beforeend', CHEVRON);
+    }
   }
 
   // tapping a finished scan reopens it
@@ -248,7 +267,9 @@ export function render(job) {
     li.dataset.openable = '';
     li.tabIndex = 0;
     li.setAttribute('role', 'button');
-    li.setAttribute('aria-label', `${job.name}. Tap to adjust.`);
+    li.setAttribute('aria-label', job.pages
+      ? `${job.name}, ${job.pages} pages. Tap to edit or add pages.`
+      : `${job.name}. Tap to adjust.`);
     li.onclick = () => openScan?.(job);
     li.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openScan?.(job); } };
   } else {
@@ -358,17 +379,26 @@ function retry(job) {
  * Sends a photo to be scanned. Returns { job, promise }; the promise resolves with the scan the PC made
  * ({ id, name, outline, previewUrl, ... }) or rejects with a RequestError. While in flight the job shows in
  * the list; on failure the job is removed again (the scanner screen owns the error and the retry).
+ * With `pdf` ({ id, index, job }) the photo becomes a page of a multi-page PDF (id null starts a new one); all
+ * of a PDF's pages share one row, `pdf.job`, once it exists.
  */
-export function startScan(file, filter = 'auto', { onProgress, onPhase } = {}) {
-  const job = makeJob({ kind: 'scan', blob: file, name: 'Scanning…', size: file.size, total: file.size, phase: 'upload' });
-  addJobs([job]);
+export function startScan(file, filter = 'auto', { pdf = null, onProgress, onPhase } = {}) {
+  const existing = pdf?.job ?? null;
+  const job = existing ?? makeJob({ kind: 'scan', blob: file, name: 'Scanning…', size: file.size, total: file.size, phase: 'upload' });
+  if (existing) Object.assign(job, { blob: file, loaded: 0, total: file.size, phase: 'upload' });
+  else addJobs([job]);
   job.state = 'sending';
   render(job);
   refresh();
 
+  const headers = { 'X-Taildrop': '1', 'X-Scan-Filter': filter, 'Content-Type': file.type || 'image/jpeg' };
+  if (pdf) {
+    headers['X-Scan-Pdf'] = pdf.id || 'new';
+    if (Number.isInteger(pdf.index)) headers['X-Scan-Pdf-Index'] = String(pdf.index);
+  }
   const upload = request('POST', '/api/scan', {
     body: file,
-    headers: { 'X-Taildrop': '1', 'X-Scan-Filter': filter, 'Content-Type': file.type || 'image/jpeg' },
+    headers,
     onUpload: event => {
       job.loaded = event.loaded;
       if (event.lengthComputable) job.total = event.total;
@@ -390,7 +420,15 @@ export function startScan(file, filter = 'auto', { onProgress, onPhase } = {}) {
       return data;
     })
     .catch(error => {
-      removeJob(job);
+      if (existing) {
+        // The PDF's earlier pages are still on the PC; its row stays.
+        job.state = 'sent';
+        job.phase = '';
+        render(job);
+        refresh();
+      } else {
+        removeJob(job);
+      }
       if (error.kind === 'network' || error.kind === 'timeout') checkConnection();
       throw error;
     });
@@ -399,7 +437,7 @@ export function startScan(file, filter = 'auto', { onProgress, onPhase } = {}) {
 }
 
 /** Marks the scan's row as finished and shows its (new) preview. */
-export function finishScan(job, scan) {
+function finishScan(job, scan) {
   job.scan = scan;
   job.name = scan.name;
   job.size = scan.size;
@@ -414,11 +452,6 @@ export function updateScan(job, scan) {
   job.scan = scan;
   job.name = scan.name;
   job.size = scan.size;
-  render(job);
-}
-
-export function setPhase(job, phase) {
-  job.phase = phase;
   render(job);
 }
 

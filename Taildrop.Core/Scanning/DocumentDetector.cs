@@ -19,7 +19,7 @@ public static class DocumentDetector
     /// <summary>Below this a "page" is a guess; the full frame is a more honest starting point for manual adjustment.</summary>
     const double MinAcceptedScore = 0.35;
     /// <summary>With the trained ranker the score is the predicted overlap with the real page.</summary>
-    internal static double MinPredictedOverlap = 0.3, ConfidentOverlap = 0.6;
+    internal const double MinPredictedOverlap = 0.3, ConfidentOverlap = 0.6;
 
     public static ScanOutline Detect(Mat image)
     {
@@ -54,7 +54,12 @@ public static class DocumentDetector
 
     /// <summary>For the benchmark: pick with the hand-tuned rules instead of the trained ranker.</summary>
     internal static bool UseRanker = true;
-    internal static int Shortlist = 40;
+    internal const int Shortlist = 40;
+
+    static readonly (string Name, Func<Analysis, Mat> Build)[] RegionMasks =
+    {
+        ("edges", EdgeMask), ("weak-edges", WeakEdgeMask), ("bright", BrightMask), ("neutral", NeutralMask)
+    };
 
     /// <summary>All page hypotheses worth a full score, best first.</summary>
     internal static List<QuadFinder.Quad> Candidates(Mat small, QuadFinder.Evidence evidence)
@@ -62,9 +67,9 @@ public static class DocumentDetector
         using var context = new Analysis(small);
 
         var hypotheses = new List<(Point2d[] Corners, string Source)>();
-        foreach (var (name, mask) in new[] { ("edges", EdgeMask(context)), ("weak-edges", WeakEdgeMask(context)), ("bright", BrightMask(context)), ("neutral", NeutralMask(context)) })
+        foreach (var (name, build) in RegionMasks)
         {
-            using (mask)
+            using (var mask = build(context))   // one at a time, so a failure leaks none
             {
                 Cv2.FindContours(mask, out var contours, out _, RetrievalModes.External, ContourApproximationModes.ApproxNone);
                 foreach (var contour in contours.OrderByDescending(c => Cv2.ContourArea(c)).Take(3))
@@ -105,7 +110,7 @@ public static class DocumentDetector
         return scored.Concat(extended).OrderByDescending(q => q.Score).ToList();
     }
 
-    internal static int ExtendTop = 6;
+    internal const int ExtendTop = 6;
 
     /// <summary>Quadrilateral for a region outline: rough corners from the hull, then straight-line corners.</summary>
     static Point2d[]? RegionQuad(Point[] contour)
@@ -116,7 +121,6 @@ public static class DocumentDetector
         var hull = Cv2.ConvexHull(contour);
         var rough = QuadFit.Fit(hull);
         if (rough is null) return null;
-        var centre = new Point2d(points.Average(p => p.X), points.Average(p => p.Y));
         var ordered = OrderCorners(rough.Select(p => new Point2d(p.X, p.Y)).ToArray());
         return QuadFinder.LineCorners(points, ordered) ?? ordered;
     }
@@ -139,9 +143,6 @@ public static class DocumentDetector
         public Mat Bgr { get; }
         public Mat Gray { get; } = new();
         public Mat Blurred { get; } = new();
-        /// <summary>Gradient magnitude in gray levels per pixel (a sharp step of N levels reads about N), dilated a little.</summary>
-        public Mat Gradient { get; } = new();
-        public Size Size => Bgr.Size();
         public double FrameArea => Bgr.Width * (double)Bgr.Height;
 
         public Analysis(Mat bgr)
@@ -149,23 +150,12 @@ public static class DocumentDetector
             Bgr = bgr;
             Cv2.CvtColor(bgr, Gray, ColorConversionCodes.BGR2GRAY);
             Cv2.GaussianBlur(Gray, Blurred, new Size(5, 5), 0);
-            using var gx = new Mat();
-            using var gy = new Mat();
-            Cv2.Sobel(Blurred, gx, MatType.CV_32F, 1, 0, 3);
-            Cv2.Sobel(Blurred, gy, MatType.CV_32F, 0, 1, 3);
-            using var magnitude = new Mat();
-            Cv2.Magnitude(gx, gy, magnitude);
-            using var scaled = new Mat();
-            magnitude.ConvertTo(scaled, MatType.CV_32F, 0.25);
-            using var kernel = Cv2.GetStructuringElement(MorphShapes.Rect, new Size(5, 5));
-            Cv2.Dilate(scaled, Gradient, kernel);
         }
 
         public void Dispose()
         {
             Gray.Dispose();
             Blurred.Dispose();
-            Gradient.Dispose();
         }
     }
 
@@ -180,7 +170,7 @@ public static class DocumentDetector
         using var edges = new Mat();
         Cv2.Canny(cleaned, edges, Math.Max(10, otsu * 0.33), Math.Max(30, otsu * 0.9));
         using var join = Cv2.GetStructuringElement(MorphShapes.Ellipse, new Size(7, 7));
-        var closed = new Mat();
+        using var closed = new Mat();
         Cv2.MorphologyEx(edges, closed, MorphTypes.Close, join);
         return FilledRegions(closed);
     }
@@ -200,7 +190,7 @@ public static class DocumentDetector
         using var edges = new Mat();
         Cv2.Canny(smooth, edges, 3.5, 9);
         using var join = Cv2.GetStructuringElement(MorphShapes.Ellipse, new Size(9, 9));
-        var closed = new Mat();
+        using var closed = new Mat();
         Cv2.MorphologyEx(edges, closed, MorphTypes.Close, join);
         return FilledRegions(closed);
     }
