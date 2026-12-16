@@ -12,7 +12,7 @@ const app = $('#app');
 const sheet = $('#sheet');
 const camera = $('#camera');
 const photos = $('#photos');
-const views = { wait: $('#view-wait'), busy: $('#view-busy'), result: $('#view-result'), adjust: $('#view-adjust'), live: $('#view-live') };
+const views = { wait: $('#view-wait'), busy: $('#view-busy'), result: $('#view-result'), adjust: $('#view-adjust') };
 
 const resultImage = $('#resultImage');
 const resultBusy = $('#resultBusy');
@@ -28,7 +28,6 @@ let lastFile = null;     // the photo being scanned, kept for "Try Again" / "Sen
 let pending = null;      // the in-flight scan request
 let pdf = null;          // the PDF being made: { id, job, pages: [scan, ...], insertAt }; null for one-JPEG-per-page scans
                          // (insertAt: where the next photo goes, so a retaken page keeps its place; null = at the end)
-const closeListeners = new Set();
 
 const editor = new OutlineEditor({
   wrap: $('#photoWrap'),
@@ -53,16 +52,8 @@ function closeSheet() {
   sheet.hidden = true;
   app.removeAttribute('inert');
   document.body.style.overflow = '';
-  closeListeners.forEach(listener => listener());
 }
 
-/** The live camera (live.js) shares this sheet: it opens its own view and hears when the sheet closes. */
-export function openSheetView(name) {
-  openSheet();
-  show(name);
-}
-export function onSheetClose(listener) { closeListeners.add(listener); }
-export { closeSheet };
 
 function show(name) {
   for (const [key, view] of Object.entries(views)) view.hidden = key !== name;
@@ -183,8 +174,6 @@ function showResult() {
     ? `Page ${pageIndex() + 1} of ${pdf.pages.length}`
     : job.pageNumber ? `Scan ${job.pageNumber}` : 'Scan';
   updatePager();
-  // A live scan was built from many frames: there is no single photo whose edges could be adjusted.
-  $('#adjust').hidden = scan.adjustable === false;
   markFilter(scan.filter);
   setStatus(savedText(), 'ok');
   show('result');
@@ -396,7 +385,7 @@ setScanOpener(job => {
 });
 
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !sheet.hidden && views.busy.hidden && views.live.hidden) {
+  if (event.key === 'Escape' && !sheet.hidden && views.busy.hidden) {
     if (!views.adjust.hidden) show('result'); else closeSheet();
   }
 });

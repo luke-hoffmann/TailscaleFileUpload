@@ -34,7 +34,7 @@ dotnet test Tracedrop/Tracedrop.Core.Tests                                      
 ```
 
 - Rebuild DevHost before the e2e run, or it serves stale phone assets.
-- Without the samples step most scan tests fail with ENOENT, and the live camera tests are skipped.
+- Without the samples step most scan tests fail with ENOENT.
 - If Playwright can't find its browser, add `CHROMIUM=/opt/pw-browsers/chromium` (the cloud container's Chromium).
 - Ubuntu's `dotnet-sdk-8.0` is enough for the tests; only the exe needs `tools/build-exe.sh`.
 - Expect every step to pass.

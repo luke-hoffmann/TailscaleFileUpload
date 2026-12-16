@@ -3,7 +3,7 @@ using Taildrop.Core;
 
 // Usage: dotnet run --project tools/DevHost -- [--port 8787] [--inbox <folder>] [--serve]
 //   --serve  also publish it at https://<this computer>.ts.net with `tailscale serve`, like the desktop app does, so a
-//            phone on the tailnet gets the live camera, Share and Copy (which need HTTPS). In a desktop browser, http://127.0.0.1
+//            phone on the tailnet gets Share and Copy (which need HTTPS). In a desktop browser, http://127.0.0.1
 //            already counts as secure.
 // Stands in for the desktop window's clipboard while it runs; type a command and press Enter:
 //   send <text>     send <text> to the phone, like "Send clipboard to phone" (\n in the text is a line break)

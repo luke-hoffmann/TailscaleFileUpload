@@ -179,7 +179,7 @@ function statusText(job) {
       return job.total ? `${percent(job)}% · ${formatBytes(job.loaded)} of ${formatBytes(job.total)}` : `${formatBytes(job.loaded)} sent`;
     case 'sent':
       if (job.pages) return `Sent · ${job.pages}-page PDF · tap to edit`;
-      if (job.kind === 'scan') return job.scan?.adjustable === false ? 'Sent · tap to review' : 'Sent · tap to adjust';
+      if (job.kind === 'scan') return 'Sent · tap to adjust';
       return `Sent · ${formatBytes(job.size)}${job.speed ? ` · ${job.speed}` : ''}`;
     case 'failed': return job.message || 'Failed';
     default: return '';
@@ -252,7 +252,7 @@ export function render(job) {
     li.setAttribute('role', 'button');
     li.setAttribute('aria-label', job.pages
       ? `${job.name}, ${job.pages} pages. Tap to edit or add pages.`
-      : `${job.name}. ${job.scan.adjustable === false ? 'Tap to review.' : 'Tap to adjust.'}`);
+      : `${job.name}. Tap to adjust.`);
     li.onclick = () => openScan?.(job);
     li.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openScan?.(job); } };
   } else {
@@ -417,14 +417,6 @@ export function startScan(file, filter = 'auto', { pdf = null, onProgress, onPha
     });
   promise.abort = upload.abort;
   return { job, promise };
-}
-
-/** A page the live scanner has already saved on the PC: it joins the list as sent. */
-export function addSavedScan(scan) {
-  const job = makeJob({ kind: 'scan', name: scan.name, size: scan.size, total: scan.size });
-  addJobs([job]);
-  finishScan(job, scan);
-  return job;
 }
 
 /** Marks the scan's row as finished and shows its (new) preview. */
