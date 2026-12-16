@@ -168,7 +168,7 @@ public sealed partial class TaildropServer
 
         using var photo = ScanPipeline.Decode(data);
         var outline = await Task.Run(() => ScanPipeline.Detect(photo), ct);
-        var render = await ScanPipeline.RenderAsync(photo, outline, filter, 0, ct);
+        var render = await ScanPipeline.RenderAsync(photo, outline, filter, null, ct);   // turned so the text is upright
         var source = ScanPipeline.EncodeSource(photo);
 
         var id = Guid.NewGuid().ToString("N");
@@ -178,7 +178,8 @@ public sealed partial class TaildropServer
             Directory = Path.Combine(_inboxDir, ".scans", id),
             Created = DateTime.UtcNow,
             Outline = outline,
-            Filter = filter
+            Filter = filter,
+            Rotate = render.Rotate
         };
 
         try
@@ -288,7 +289,7 @@ public sealed partial class TaildropServer
     /// <summary>Saves a page built live from many frames: a new inbox file, plus a session for look/rotation changes and retakes.</summary>
     async Task<object> SaveLiveScanAsync(Mat flat, ScanOutline outline, ScanFilter filter, CancellationToken ct)
     {
-        var render = await ScanPipeline.RenderFlatAsync(flat, filter, 0, ct);
+        var render = await ScanPipeline.RenderFlatAsync(flat, filter, null, ct);
         var id = Guid.NewGuid().ToString("N");
         var session = new ScanSession
         {
@@ -297,6 +298,7 @@ public sealed partial class TaildropServer
             Created = DateTime.UtcNow,
             Outline = outline,
             Filter = filter,
+            Rotate = render.Rotate,
             Live = true
         };
 

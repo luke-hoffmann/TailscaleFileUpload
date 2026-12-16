@@ -13,3 +13,9 @@ __pycache__/
 
 # Windows exe built on Linux by tools/build-exe.sh
 dist/
+
+# orientation model training (tools/ScanBench/orientation)
+tools/ScanBench/orientation/fonts/
+tools/ScanBench/orientation/corpus/
+tools/ScanBench/orientation/*.npz
+tools/ScanBench/orientation/*.pkl

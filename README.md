@@ -90,6 +90,10 @@ Without HTTPS everything else works as before over plain `http`.
   from the perspective, and output is never upscaled.
 - Only the one sheet is scanned: other sheets of a packet, a folded-back tab against a corner, or a magazine next
   to the page are left out.
+- Every page is **turned so its text is upright**, whichever way the sheet lay or you held the phone: sideways
+  notes, an upside-down letter, a landscape form. It reads the shape of the writing (print or handwriting), not the
+  words, takes well under a tenth of a second, and leaves pages without clear text (photos, drawings, blank paper) as
+  they are. **Rotate** still turns any page by hand.
 - After a scan you can switch the look (**Auto**, **Gray**, **B&W**, **Original**), **Rotate**, **Retake**, or
   **Adjust** the edges: drag the corners, or pull an edge to follow a bend. The same inbox file is replaced in place.
   If the page can't be found with confidence (for example a sheet buried under pens and other papers), the edge
@@ -207,7 +211,7 @@ make a page public) is neither used nor needed.
 | `Taildrop.Core.Tests/` | Unit and integration tests, including synthetic photos of tilted, bent and curled pages. |
 | `tools/DevHost/` | Runs the real receiver and phone page on a laptop of any OS, for development. |
 | `tools/e2e/` | Browser tests of the phone page in an iPhone-sized Chromium (Playwright). |
-| `tools/ScanBench/` | Scanner benchmark (synthetic 3D-paper photos, SmartDoc 2015) and the page-ranker training script. |
+| `tools/ScanBench/` | Scanner benchmark (synthetic 3D-paper photos, SmartDoc 2015), the page-ranker training script, and `orientation/` for training the text-orientation model. |
 | `Tracedrop/` | A separate app (picture to DXF/SVG/PDF tracer) kept here until it gets its own repository; see `Tracedrop/README.md`. Not part of Taildrop.exe. |
 
 ### Developing

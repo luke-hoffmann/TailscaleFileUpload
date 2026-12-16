@@ -9,10 +9,11 @@ public sealed class ScanException : Exception
     public ScanException(int statusCode, string message) : base(message) => StatusCode = statusCode;
 }
 
-public sealed record ScanRender(byte[] Jpeg, byte[] Preview, int Width, int Height);
+/// <summary>A rendered page. <see cref="Rotate"/> is the clockwise turn it was given (picked automatically if none was asked for).</summary>
+public sealed record ScanRender(byte[] Jpeg, byte[] Preview, int Width, int Height, int Rotate);
 
 /// <summary>A page rendered for a multi-page PDF instead of as its own JPEG.</summary>
-public sealed record PdfPageRender(PdfPage Page, byte[] Preview);
+public sealed record PdfPageRender(PdfPage Page, byte[] Preview, int Rotate);
 
 /// <summary>Decode → find page → flatten → clean up → encode. Stateless; the server owns sessions.</summary>
 public static class ScanPipeline
@@ -50,8 +51,11 @@ public static class ScanPipeline
 
     public static ScanOutline Detect(Mat image) => DocumentDetector.Detect(image);
 
-    /// <summary>Renders the page from a photo and outline. <paramref name="rotateClockwise"/> is 0, 90, 180 or 270.</summary>
-    public static async Task<ScanRender> RenderAsync(Mat image, ScanOutline outline, ScanFilter filter, int rotateClockwise, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Renders the page from a photo and outline. <paramref name="rotateClockwise"/> is 0, 90, 180 or 270, or null to
+    /// turn the page so its text is upright (<see cref="PageOrientation"/>).
+    /// </summary>
+    public static async Task<ScanRender> RenderAsync(Mat image, ScanOutline outline, ScanFilter filter, int? rotateClockwise, CancellationToken cancellationToken = default)
     {
         await Gate.WaitAsync(cancellationToken);
         try
@@ -64,22 +68,23 @@ public static class ScanPipeline
         }
     }
 
-    public static ScanRender Render(Mat image, ScanOutline outline, ScanFilter filter, int rotateClockwise)
+    public static ScanRender Render(Mat image, ScanOutline outline, ScanFilter filter, int? rotateClockwise)
     {
-        using var rotated = RenderPage(image, outline, filter, rotateClockwise);
-        return EncodeRender(rotated);
+        using var rotated = RenderPage(image, outline, filter, rotateClockwise, out var rotate);
+        return EncodeRender(rotated, rotate);
     }
 
     /// <summary>Renders an already flat page (a live scan built from many frames): look, rotation, encoding.</summary>
-    public static async Task<ScanRender> RenderFlatAsync(Mat flat, ScanFilter filter, int rotateClockwise, CancellationToken cancellationToken = default)
+    public static async Task<ScanRender> RenderFlatAsync(Mat flat, ScanFilter filter, int? rotateClockwise, CancellationToken cancellationToken = default)
     {
         await Gate.WaitAsync(cancellationToken);
         try
         {
             return await Task.Run(() =>
             {
-                using var rotated = FinishPage(flat, filter, rotateClockwise);
-                return EncodeRender(rotated);
+                var rotate = rotateClockwise ?? PageOrientation.Detect(flat);
+                using var rotated = FinishPage(flat, filter, rotate);
+                return EncodeRender(rotated, rotate);
             }, cancellationToken);
         }
         finally
@@ -88,16 +93,15 @@ public static class ScanPipeline
         }
     }
 
-    static ScanRender EncodeRender(Mat rotated)
+    static ScanRender EncodeRender(Mat rotated, int rotate)
     {
-
         var jpeg = Encode(rotated, JpegQuality);
         using var preview = Resize(rotated, 900);
-        return new ScanRender(jpeg, Encode(preview, 80), rotated.Width, rotated.Height);
+        return new ScanRender(jpeg, Encode(preview, 80), rotated.Width, rotated.Height, rotate);
     }
 
     /// <summary>Like <see cref="RenderAsync"/>, but lays the page out for a multi-page PDF.</summary>
-    public static async Task<PdfPageRender> RenderPdfPageAsync(Mat image, ScanOutline outline, ScanFilter filter, int rotateClockwise, CancellationToken cancellationToken = default)
+    public static async Task<PdfPageRender> RenderPdfPageAsync(Mat image, ScanOutline outline, ScanFilter filter, int? rotateClockwise, CancellationToken cancellationToken = default)
     {
         await Gate.WaitAsync(cancellationToken);
         try
@@ -110,18 +114,20 @@ public static class ScanPipeline
         }
     }
 
-    public static PdfPageRender RenderPdfPage(Mat image, ScanOutline outline, ScanFilter filter, int rotateClockwise)
+    public static PdfPageRender RenderPdfPage(Mat image, ScanOutline outline, ScanFilter filter, int? rotateClockwise)
     {
-        using var rotated = RenderPage(image, outline, filter, rotateClockwise);
+        using var rotated = RenderPage(image, outline, filter, rotateClockwise, out var rotate);
         using var preview = Resize(rotated, 900);
-        return new PdfPageRender(PdfWriter.CreatePage(rotated, filter), Encode(preview, 80));
+        return new PdfPageRender(PdfWriter.CreatePage(rotated, filter), Encode(preview, 80), rotate);
     }
 
-    static Mat RenderPage(Mat image, ScanOutline outline, ScanFilter filter, int rotateClockwise)
+    static Mat RenderPage(Mat image, ScanOutline outline, ScanFilter filter, int? rotateClockwise, out int rotate)
     {
         using var flat = PageFlattener.Flatten(image, outline);
         EdgeCleaner.Clean(image, outline, flat);
-        return FinishPage(flat, filter, rotateClockwise);
+        // Upright text is judged on the cleaned page before any look is applied, so it doesn't depend on the look.
+        rotate = rotateClockwise ?? PageOrientation.Detect(flat);
+        return FinishPage(flat, filter, rotate);
     }
 
     /// <summary>Look and rotation for a flat page.</summary>

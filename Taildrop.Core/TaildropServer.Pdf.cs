@@ -60,7 +60,7 @@ public sealed partial class TaildropServer
         var data = await ReadBodyAsync(context.Request, MaxScanPhotoSize, "That photo is larger than 64 MB", ct);
         using var photo = ScanPipeline.Decode(data);
         var outline = await Task.Run(() => ScanPipeline.Detect(photo), ct);
-        var render = await ScanPipeline.RenderPdfPageAsync(photo, outline, filter, 0, ct);
+        var render = await ScanPipeline.RenderPdfPageAsync(photo, outline, filter, null, ct);   // turned so the text is upright
         var source = ScanPipeline.EncodeSource(photo);
 
         if (pdf is null)
@@ -77,6 +77,7 @@ public sealed partial class TaildropServer
             Created = DateTime.UtcNow,
             Outline = outline,
             Filter = filter,
+            Rotate = render.Rotate,
             Pdf = pdf
         };
 
